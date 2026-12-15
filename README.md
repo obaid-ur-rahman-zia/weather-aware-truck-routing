@@ -4,12 +4,12 @@ A React + Django app that helps a truck driver pick the safest route. It compare
 options by the weather the truck will meet **at each checkpoint, at the hour it gets there**,
 applies the risk and load-weight rules, and recommends a route.
 
-- **Live app:** _add Vercel URL_
-- **API:** _add Render URL_ (`/api/health/`)
+- **Live app:** https://weather-aware-truck-routing-xi-ten.vercel.app
+- **API:** https://truck-routing-api-seven.vercel.app/api/health/
 - **Walkthrough:** _add Loom URL_
 
-> The API runs on Render's free tier, which sleeps when idle. The first request after a quiet
-> spell can take up to a minute; the app says so while it waits.
+> Both run on Vercel's free tier. The API is a serverless function, so the first request after a
+> quiet spell is slower while it starts; the app says so while it waits.
 
 ## What it does
 
@@ -229,16 +229,22 @@ The backend tests never hit the network (ORS and Open-Meteo are faked).
 
 ## Deployment
 
-**Backend → Render** (`render.yaml` at the repo root)
-1. Render → New → Blueprint → select this repository.
-2. Fill in `ORS_API_KEY` and `CORS_ALLOWED_ORIGINS` (your Vercel URL, e.g. `https://your-app.vercel.app`,
-   **without** a trailing slash, otherwise browsers' CORS checks fail).
-   `DJANGO_SECRET_KEY` is generated; `DEBUG` is off.
-3. It runs `gunicorn` with one process and 8 threads, so all requests share the in-memory cache.
+The live app is two Vercel projects built from this one repository; every push to `master` redeploys both.
+
+**Backend → Vercel** (Django is detected automatically)
+1. Import the repository and set the root directory to `backend`.
+2. Environment variables: `ORS_API_KEY`, `DJANGO_SECRET_KEY` (any long random string), `DJANGO_DEBUG=false`,
+   `DJANGO_ALLOWED_HOSTS=.vercel.app`, and `CORS_ALLOWED_ORIGINS` set to the frontend URL
+   **without** a trailing slash (otherwise browsers' CORS checks fail).
+3. Caches are in memory, per function instance. That is fine for a demo; Redis would be the shared option.
 
 **Frontend → Vercel**
-1. Import the repository, set the root directory to `frontend` (Vite is detected automatically).
-2. Set `VITE_API_BASE_URL` to the Render URL (no trailing slash) and deploy.
+1. Import the repository again as a second project, root directory `frontend` (Vite is detected automatically).
+2. Set `VITE_API_BASE_URL` to the backend URL (no trailing slash) and deploy.
+
+**Backend → Render** (alternative, `render.yaml` at the repo root): New → Blueprint → this repository, then fill
+in `ORS_API_KEY` and `CORS_ALLOWED_ORIGINS`. It runs `gunicorn` with one process and 8 threads, so all
+requests share the in-memory cache.
 
 ## Limitations and next steps
 
