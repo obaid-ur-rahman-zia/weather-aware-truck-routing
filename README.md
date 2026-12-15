@@ -123,7 +123,10 @@ recommended and the app suggests delaying departure.
   trip, 30–80 km), coarsened to at most 250 points, and fetches **all 49 hours at once**.
 - The browser turns that into one GeoJSON point per grid cell with a precomputed weight for every
   metric × hour. Moving the slider only changes which property MapLibre's native heatmap layer reads
-  (`setPaintProperty`) — no API call and no data upload, so scrubbing and playback stay smooth.
+  (`setPaintProperty`), with no API call and no data upload.
+- Two heatmap layers read the same data and cross-fade on each hour step (the hidden one switches to
+  the new hour, then their opacities swap; MapLibre transitions opacity on the GPU). Trucks glide to
+  their new position over the same ~0.5 s, so playback looks continuous instead of jumping hour to hour.
 - Metrics: **Risk** (same rules and load as the checkpoints) and raw **Wind / Rain / Snow**, scaled so
   colours line up with the risk legend. Calm cells get a faint green wash, so "checked and calm" looks
   different from "no forecast" (transparent).
@@ -197,6 +200,15 @@ different load, time or interval doesn't call ORS again.
   ~300 checkpoints.
 - The map is created once; new plans call `setData`, route selection and the slider only change paint
   properties, and truck markers are moved, not recreated.
+- MapLibre (~286 kB gzipped) is lazy-loaded in its own chunk, so the form renders from ~105 kB of JS
+  first. A map failure (e.g. no WebGL) is caught by an error boundary and the results still work.
+- The route list and weather list are memoised and the date formatters are built once, so a slider
+  step re-renders only the forecast bar and the map. Measured while playing a Chicago → Dallas plan at
+  a 10-mile interval (~300 checkpoints per route) in Chrome on an integrated GPU: 60 fps (16.7 ms
+  median and p95 frame time) and no main-thread task over 50 ms. Before the memoisation each hour step
+  caused a ~130 ms stall.
+- Motion (the opening globe flight, route draw-in, cross-fades, truck glides) is skipped entirely
+  when the OS asks for reduced motion.
 
 ## Running locally
 

@@ -1,12 +1,14 @@
 import { CircleAlertIcon, PencilIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { ApiError, fetchHeatmap, planTrip, warmUpServer } from "./api";
 import { ForecastBar } from "./components/ForecastBar";
-import { MapView } from "./components/MapView";
+import { MapErrorBoundary } from "./components/MapErrorBoundary";
+import type { CheckpointRef } from "./components/MapView";
 import { RecommendationSign } from "./components/RecommendationSign";
 import { RouteList } from "./components/RouteList";
 import { RouteWeather } from "./components/RouteWeather";
@@ -16,8 +18,13 @@ import { floorToHourIso, formatDateTime, timeZoneName } from "./format";
 import type { HeatMetric } from "./risk";
 import type { HeatmapData, TripPlan, TripRequest } from "./types";
 
+// MapLibre is most of the JavaScript; loading it separately lets the form render first.
+const MapView = lazy(() => import("./components/MapView").then((module) => ({ default: module.MapView })));
+
 type HeatStatus = "loading" | "ready" | "error";
-type Focus = { routeId: number; index: number; nonce: number };
+type Focus = CheckpointRef & { nonce: number };
+/** On phones the panel is a sheet over the map: pulled up to work in it, or lowered to a peek. */
+type Sheet = "full" | "peek";
 const SLOW_REQUEST_MS = 8000;
 const isNarrow = () => window.matchMedia("(max-width: 800px)").matches;
 
@@ -31,6 +38,8 @@ export default function App() {
   const [slow, setSlow] = useState(false);
   const [selectedId, setSelectedId] = useState(0);
   const [focus, setFocus] = useState<Focus | null>(null);
+  const [hovered, setHoveredState] = useState<CheckpointRef | null>(null);
+  const [sheet, setSheet] = useState<Sheet>("full");
 
   const [trip, setTrip] = useState<TripRequest | null>(null);
   const [heatmap, setHeatmap] = useState<HeatmapData | null>(null);
@@ -40,12 +49,18 @@ export default function App() {
   const [playing, setPlaying] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
-  const resultsRef = useRef<HTMLDivElement>(null);
-  const mapAreaRef = useRef<HTMLElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
 
-  // On narrow screens the results sit below the form; scroll them into view when a plan arrives.
+  // The map reports the hovered checkpoint on every mouse move; only re-render when it changes.
+  const setHovered = useCallback((next: CheckpointRef | null) => {
+    setHoveredState((prev) => (prev?.routeId === next?.routeId && prev?.index === next?.index ? prev : next));
+  }, []);
+
+  // A new plan starts at the top of the panel; on phones the sheet lowers so the routes show.
   useEffect(() => {
-    if (plan && isNarrow()) resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!plan) return;
+    panelRef.current?.scrollTo({ top: 0 });
+    setSheet("peek");
   }, [plan]);
 
   useEffect(warmUpServer, []);
@@ -76,6 +91,7 @@ export default function App() {
       setPlan(result);
       setSelectedId(result.recommendation.route_id);
       setFocus(null);
+      setHovered(null);
       setTrip(request);
       setEditing(false);
       setHeatmap(null);
@@ -89,6 +105,7 @@ export default function App() {
       setHeatStatus((status) => (status === "loading" ? "error" : status));
       setError(err instanceof ApiError ? err.message : "Something went wrong while planning. Please try again.");
       setEditing(true); // reopen the form so the input that caused it can be fixed
+      setSheet("full");
     } finally {
       window.clearTimeout(slowTimer);
       if (abortRef.current === controller) setPlanning(false);
@@ -100,10 +117,16 @@ export default function App() {
     void runPlan(example);
   }
 
-  function focusCheckpoint(routeId: number, index: number) {
+  // Stable identity so the memoised weather list doesn't re-render on every forecast hour.
+  const focusCheckpoint = useCallback((routeId: number, index: number) => {
     setSelectedId(routeId);
     setFocus({ routeId, index, nonce: Date.now() });
-    if (isNarrow()) mapAreaRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (isNarrow()) setSheet("peek");
+  }, []);
+
+  function editTrip() {
+    setEditing(true);
+    setSheet("full");
   }
 
   const retryHeatmap = () => {
@@ -116,7 +139,8 @@ export default function App() {
 
   return (
     <div className="app">
-      <aside className="panel flex flex-col gap-5">
+      <aside ref={panelRef} className="panel flex flex-col gap-5" data-sheet={sheet}>
+        <SheetHandle sheet={sheet} onChange={setSheet} />
         <header>
           <h1 className="text-xl leading-tight font-extrabold tracking-tight">Weather-aware truck routing</h1>
           <p className="mt-1 text-sm text-muted-foreground">Three truck routes, rated for the weather at the hour you reach each mile.</p>
@@ -131,7 +155,7 @@ export default function App() {
             busy={planning}
           />
         ) : (
-          <TripSummary plan={plan} onEdit={() => setEditing(true)} />
+          <TripSummary plan={plan} onEdit={editTrip} />
         )}
 
         {planning && (
@@ -170,10 +194,12 @@ export default function App() {
           </section>
         )}
 
-        {plan && (
-          <div ref={resultsRef} className="flex scroll-mt-4 flex-col gap-4">
+        {planning && <ResultsSkeleton />}
+
+        {plan && !planning && (
+          <div className="flex flex-col gap-4">
             <RecommendationSign plan={plan} />
-            <RouteList routes={plan.routes} selectedId={selectedId} onSelect={setSelectedId} />
+            <RouteList routes={plan.routes} selectedId={selectedId} onSelect={setSelectedId} hovered={hovered} onHover={setHovered} />
             {selectedRoute && (
               <>
                 <Separator />
@@ -188,17 +214,29 @@ export default function App() {
         )}
       </aside>
 
-      <main ref={mapAreaRef} className="map-area">
-        <MapView
-          plan={plan}
-          heatmap={heatmap}
-          selectedId={selectedId}
-          onSelect={setSelectedId}
-          forecastStart={forecastStart}
-          hour={hour}
-          metric={metric}
-          focus={focus}
-        />
+      <main className="map-area">
+        <MapErrorBoundary>
+          <Suspense fallback={<div className="map" aria-busy="true" />}>
+            <MapView
+              plan={plan}
+              heatmap={heatmap}
+              selectedId={selectedId}
+              onSelect={setSelectedId}
+              forecastStart={forecastStart}
+              hour={hour}
+              metric={metric}
+              focus={focus}
+              hovered={hovered}
+              onHover={setHovered}
+            />
+          </Suspense>
+        </MapErrorBoundary>
+        {planning && (
+          <p className="map-status" role="status">
+            <Spinner />
+            Planning routes
+          </p>
+        )}
         {plan && forecastStart && (
           <ForecastBar
             startIso={forecastStart}
@@ -216,6 +254,51 @@ export default function App() {
         )}
       </main>
     </div>
+  );
+}
+
+/** Stand-ins for the recommendation and the three route cards while a plan is on its way. */
+function ResultsSkeleton() {
+  return (
+    <div className="flex flex-col gap-2" aria-hidden="true">
+      <Skeleton className="h-28" />
+      {[0, 1, 2].map((i) => (
+        <Skeleton key={i} className="h-[6.5rem]" />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Grab bar at the top of the phone sheet. Tap to toggle, or drag up/down. Hidden on wide screens,
+ * where the panel is a fixed column.
+ */
+function SheetHandle({ sheet, onChange }: { sheet: Sheet; onChange: (sheet: Sheet) => void }) {
+  const startY = useRef<number | null>(null);
+  const onPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
+    startY.current = event.clientY;
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+  const onPointerUp = (event: PointerEvent<HTMLButtonElement>) => {
+    if (startY.current === null) return;
+    const moved = event.clientY - startY.current;
+    startY.current = null;
+    if (Math.abs(moved) < 8) onChange(sheet === "full" ? "peek" : "full");
+    else onChange(moved < 0 ? "full" : "peek");
+  };
+  return (
+    <button
+      type="button"
+      className="sheet-handle"
+      aria-label={sheet === "full" ? "Lower the panel to see the map" : "Raise the panel"}
+      aria-expanded={sheet === "full"}
+      onPointerDown={onPointerDown}
+      onPointerUp={onPointerUp}
+      // Keyboard and screen-reader activation arrive as a click with no pointer movement.
+      onClick={(event) => event.detail === 0 && onChange(sheet === "full" ? "peek" : "full")}
+    >
+      <span />
+    </button>
   );
 }
 

@@ -6,6 +6,11 @@
  * beats layered CSS, so layered overrides of `.maplibregl-*` (and the map container's position)
  * would silently lose. None of these classes share an element with a conflicting utility.
  */
+/* What shows around the globe: a dusky blue-green, lighter behind the planet like a lit haze. */
+:root {
+  --map-space: radial-gradient(ellipse at 50% 48%, #3f5a63 0%, #22343a 45%, #152227 100%);
+}
+
 /* Layout ---------------------------------------------------------------------------------- */
 .app {
   display: grid;
@@ -26,8 +31,7 @@
 .map {
   position: absolute;
   inset: 0;
-  /* What shows around the globe: a dusky blue-green, lighter behind the planet like a lit haze. */
-  background: radial-gradient(ellipse at 50% 48%, #3f5a63 0%, #22343a 45%, #152227 100%);
+  background: var(--map-space);
 }
 
 /* Map markers fade in as they're added (start/end with the flight, route labels after the
@@ -37,12 +41,15 @@
     opacity: 0;
   }
 }
-.endpoint,
+.endpoint-pin,
 .route-label {
   animation: marker-in 450ms ease-out both;
 }
-.endpoint {
+.endpoint-pin {
   animation-delay: 300ms;
+}
+.map.is-far .route-label {
+  visibility: hidden;
 }
 
 /* Recommendation: a guide sign ------------------------------------------------------------ */
@@ -116,36 +123,97 @@
   box-shadow: 0 6px 24px rgb(29 38 34 / 0.14);
 }
 
+/* Phones: the map fills the screen and the panel is a sheet over it, raised (working in the
+   form or the results) or lowered to a peek (looking at the map). */
+.sheet-handle {
+  display: none;
+}
 @media (max-width: 800px) {
+  :root {
+    --sheet-full: 82dvh;
+    --sheet-peek: 34dvh;
+  }
   .app {
-    grid-template-columns: 1fr;
-    height: auto;
+    display: block;
+    position: relative;
+    height: 100dvh;
+    overflow: hidden;
   }
   .map-area {
-    order: -1;
-    display: flex;
-    flex-direction: column;
-  }
-  .map {
-    position: relative;
-    height: 58vh;
+    position: absolute;
+    inset: 0;
   }
   .panel {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 3; /* above MapLibre's controls (z-index 2) */
+    height: var(--sheet-full);
+    padding: 0 16px 32px;
     border-right: 0;
     border-top: 1px solid var(--border);
-    padding: 20px 16px 32px;
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -8px 30px rgb(21 34 39 / 0.22);
+    transition: transform 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .panel[data-sheet="peek"] {
+    transform: translateY(calc(var(--sheet-full) - var(--sheet-peek)));
+  }
+  .sheet-handle {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    justify-content: center;
+    margin: 0 -16px -8px;
+    padding: 10px 0 12px;
+    background: var(--panel);
+    touch-action: none;
+    cursor: grab;
+  }
+  .sheet-handle span {
+    width: 40px;
+    height: 5px;
+    border-radius: 999px;
+    background: var(--muted-foreground);
+    opacity: 0.5;
+  }
+  .sheet-handle:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -4px;
   }
   .forecast-bar {
-    position: static;
+    left: 8px;
+    right: 8px;
+    bottom: calc(var(--sheet-peek) + 8px);
     transform: none;
     width: auto;
-    border-width: 1px 0;
-    border-radius: 0;
-    box-shadow: none;
+    padding: 10px 12px 8px;
   }
   .forecast-bar__hint {
     display: none;
   }
+  .map-status {
+    top: 12px;
+  }
+}
+
+/* "Planning routes" chip over the map while a request runs. */
+.map-status {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.95);
+  box-shadow: 0 4px 16px rgb(21 34 39 / 0.2);
+  font-weight: 700;
+  font-size: 0.875rem;
 }
 
 /* Map markers & popups -------------------------------------------------------------------- */
@@ -192,6 +260,27 @@
     0 2px 8px rgb(29 38 34 / 0.25);
   z-index: 5;
 }
+.endpoint-pin {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.endpoint-pin__stem,
+.endpoint-pin__dot {
+  pointer-events: none;
+}
+.endpoint-pin__stem {
+  width: 2px;
+  height: 12px;
+  background: var(--foreground);
+}
+.endpoint-pin__dot {
+  width: 8px;
+  height: 8px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--foreground);
+}
 .endpoint {
   padding: 2px 8px;
   border-radius: 4px;
@@ -219,6 +308,19 @@
   color: #fff;
   box-shadow: 0 0 0 3px var(--warning);
   z-index: 3;
+}
+
+.hover-tip {
+  z-index: 6; /* above the route labels it may sit next to */
+  pointer-events: none;
+}
+.hover-tip .maplibregl-popup-content {
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .checkpoint-popup .maplibregl-popup-content {
@@ -362,4 +464,19 @@ form .route-rail::after {
   font-size: 0.8rem;
   font-weight: 700;
   text-align: center;
+}
+
+/* Shown when the map can't render; sits where the map would be. */
+.map-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: #e6eff3;
+  background: var(--map-space);
 }

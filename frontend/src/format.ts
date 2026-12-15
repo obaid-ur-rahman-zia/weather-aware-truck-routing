@@ -18,20 +18,25 @@ export function floorToHourIso(iso: string): string {
   return date.toISOString();
 }
 
+// Formatters are built once: toLocaleString(locale, options) builds a new one on every call,
+// which adds up when a long route labels hundreds of checkpoints.
+const TIME = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const DATE_TIME = new Intl.DateTimeFormat(undefined, {
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 /** "Tue 03:45 PM" / "Tue 15:45" in the viewer's locale and time zone. */
 export function formatTime(iso: string | number): string {
-  return new Date(iso).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  return TIME.format(new Date(iso));
 }
 
 /** "Tue, Dec 16, 3:45 PM" */
 export function formatDateTime(iso: string | number): string {
-  return new Date(iso).toLocaleString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return DATE_TIME.format(new Date(iso));
 }
 
 /** Value for an <input type="datetime-local"> in the viewer's time zone, e.g. "2026-12-16T15:00". */

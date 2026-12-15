@@ -1,5 +1,4 @@
 import maplibregl, { type ExpressionSpecification, type GeoJSONSource } from "maplibre-gl";
-import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDateTime, formatDuration, formatMiles, routeLetter } from "../format";
 import { cumulativeMiles, mileAtTime, pointAtMile, sliceLine, splitByCheckpointRisk, type RiskSegment } from "../geo";
@@ -24,7 +23,11 @@ const SKY: maplibregl.SkySpecification = {
   "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 1, 4, 0.8, 7, 0],
 };
 const ROUTE_DRAW_MS = 1900;
-const TRUCK_TWEEN_MS = 320;
+// Hour changes cross-fade the heatmap and glide the trucks over about one play step, so playing
+// the forecast reads as continuous motion rather than a slideshow.
+const HOUR_CHANGE_MS = 550;
+const HEAT_OPACITY = 0.8;
+const HEAT_LAYERS = ["heat-0", "heat-1"] as const;
 
 const prefersMotion = () => !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -38,15 +41,26 @@ interface Props {
   metric: HeatMetric;
   /** Fly to a checkpoint and open its popup; `nonce` lets the same checkpoint be focused twice. */
   focus: { routeId: number; index: number; nonce: number } | null;
+  /** Checkpoint under the pointer, here or in the route list; both sides highlight it. */
+  hovered: CheckpointRef | null;
+  onHover: (checkpoint: CheckpointRef | null) => void;
 }
 
-export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, hour, metric, focus }: Props) {
+export interface CheckpointRef {
+  routeId: number;
+  index: number;
+}
+
+export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, hour, metric, focus, hovered, onHover }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const [ready, setReady] = useState(false);
+  const hoverTipRef = useRef<maplibregl.Popup | null>(null);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const onHoverRef = useRef(onHover);
+  onHoverRef.current = onHover;
   const selectedRef = useRef(selectedId);
   selectedRef.current = selectedId;
 
@@ -60,13 +74,18 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
     });
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     map.addControl(new maplibregl.GlobeControl(), "top-right");
+    // Route labels would pile up on top of each other when the whole globe is in view.
+    const markFar = () => containerRef.current?.classList.toggle("is-far", map.getZoom() < 3);
+    map.on("zoom", markFar);
+    markFar();
     map.on("style.load", () => {
       map.setProjection({ type: "globe" });
       map.setSky(SKY);
     });
     map.on("load", () => {
       addLayers(map);
-      popupRef.current = bindInteractions(map, (id) => onSelectRef.current(id));
+      popupRef.current = bindInteractions(map, (id) => onSelectRef.current(id), (cp) => onHoverRef.current(cp));
+      hoverTipRef.current = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 10, className: "hover-tip" });
       setReady(true);
       // One opening move: the globe turns and the camera comes down over the US. A trip planned
       // before it finishes takes over the camera, which is fine.
@@ -108,8 +127,7 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
 
     const bounds = new maplibregl.LngLatBounds();
     plan.routes.forEach((route) => bounds.extend(route.bbox));
-    const narrow = window.innerWidth < 800;
-    const camera = map.cameraForBounds(bounds, { padding: narrow ? 30 : { top: 60, left: 60, right: 60, bottom: 190 } });
+    const camera = map.cameraForBounds(bounds, { padding: routePadding() });
     if (camera) map.flyTo({ ...camera, duration: motion ? 2200 : 0, curve: 1.5, essential: true });
 
     const drawAt = (progress: number) => {
@@ -164,15 +182,23 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
     source(map, "heat").setData(heatmap ? buildHeatFeatures(heatmap) : EMPTY);
     if (heatmap && heatmap.points.length) {
       const latitude = heatmap.points.reduce((sum, p) => sum + p[1], 0) / heatmap.points.length;
-      map.setPaintProperty("heat", "heatmap-radius", radiusExpression(heatmap.spacing_km, latitude));
+      for (const layer of HEAT_LAYERS) map.setPaintProperty(layer, "heatmap-radius", radiusExpression(heatmap.spacing_km, latitude));
     }
   }, [heatmap, ready]);
 
-  // --- Slider / metric: only switch which property the heatmap reads --------------------------
+  // --- Slider / metric: cross-fade to the new hour --------------------------------------------
+  // Two heatmap layers read the same data. The hidden one switches to the new hour's property,
+  // then the two swap opacity. Opacity is a plain uniform that MapLibre transitions on the GPU,
+  // so a step costs one paint-property change and no data upload.
+  const frontHeat = useRef(0);
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
-    map.setPaintProperty("heat", "heatmap-weight", ["coalesce", ["get", weightKey(metric, hour)], 0]);
+    const back = 1 - frontHeat.current;
+    map.setPaintProperty(HEAT_LAYERS[back], "heatmap-weight", ["coalesce", ["get", weightKey(metric, hour)], 0]);
+    map.setPaintProperty(HEAT_LAYERS[back], "heatmap-opacity", HEAT_OPACITY);
+    map.setPaintProperty(HEAT_LAYERS[frontHeat.current], "heatmap-opacity", 0);
+    frontHeat.current = back;
   }, [hour, metric, ready]);
 
   // --- Truck positions at the slider's hour ----------------------------------------------------
@@ -213,8 +239,27 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
         element.classList.toggle("is-selected", route.id === selectedId);
       });
     };
-    return animate(prefersMotion() ? TRUCK_TWEEN_MS : 0, 0, place, () => {});
+    return animate(prefersMotion() ? HOUR_CHANGE_MS : 0, 0, place, () => {});
   }, [ready, plan, forecastStart, hour, routeMiles, selectedId]);
+
+  // --- Hovered checkpoint: ring on the map plus a one-line tip -------------------------------
+  useEffect(() => {
+    const map = mapRef.current;
+    const tip = hoverTipRef.current;
+    if (!map || !ready || !tip) return;
+    const route = hovered && plan?.routes.find((r) => r.id === hovered.routeId);
+    const checkpoint = route && route.checkpoints.find((cp) => cp.index === hovered.index);
+    map.setFilter(
+      "checkpoint-hover",
+      checkpoint ? ["all", ["==", ["get", "routeId"], route.id], ["==", ["get", "index"], checkpoint.index]] : ["==", ["get", "routeId"], -1],
+    );
+    if (!route || !checkpoint) {
+      tip.remove();
+      return;
+    }
+    const risk = checkpoint.forecast_available && checkpoint.risk ? `${RISK_LABEL[checkpoint.risk]} risk` : "No forecast";
+    tip.setLngLat([checkpoint.lng, checkpoint.lat]).setText(`Mile ${Math.round(checkpoint.mile)}, ${formatDateTime(checkpoint.eta)}: ${risk}`).addTo(map);
+  }, [hovered, ready, plan]);
 
   // --- Focus a checkpoint (from the weather list) ---------------------------------------------
   useEffect(() => {
@@ -224,11 +269,31 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
     const checkpoint = route?.checkpoints.find((cp) => cp.index === focus.index);
     if (!route || !checkpoint) return;
     const position: [number, number] = [checkpoint.lng, checkpoint.lat];
-    map.flyTo({ center: position, zoom: Math.max(map.getZoom(), 7.5), duration: prefersMotion() ? 1400 : 0, curve: 1.4, essential: true });
+    map.flyTo({
+      center: position,
+      zoom: Math.max(map.getZoom(), 7.5),
+      // On phones the sheet covers the lower part of the map; aim at the part still showing.
+      offset: [0, -hiddenBelow() / 2],
+      duration: prefersMotion() ? 1400 : 0,
+      curve: 1.4,
+      essential: true,
+    });
     popupRef.current?.setLngLat(position).setDOMContent(checkpointPopup(checkpointProperties(route, checkpoint))).addTo(map);
   }, [focus, ready, plan]);
 
   return <div ref={containerRef} className="map" role="region" aria-label="Map of route options" />;
+}
+
+/** Pixels at the bottom of the map hidden by the floating forecast bar (and the phone sheet). */
+function hiddenBelow(): number {
+  if (window.matchMedia("(max-width: 800px)").matches) return window.innerHeight * 0.34 + 150;
+  return 190;
+}
+
+function routePadding(): maplibregl.PaddingOptions {
+  const narrow = window.matchMedia("(max-width: 800px)").matches;
+  const side = narrow ? 30 : 60;
+  return { top: narrow ? 50 : 60, left: side, right: side, bottom: hiddenBelow() };
 }
 
 // Stagger route labels along their routes so they don't stack on top of each other.
@@ -266,33 +331,36 @@ function addLayers(map: maplibregl.Map) {
 
   // Heatmap sits under the map's labels so place names stay readable.
   const firstLabelLayer = map.getStyle().layers.find((layer) => layer.type === "symbol")?.id;
-  map.addLayer(
-    {
-      id: "heat",
-      type: "heatmap",
-      source: "heat",
-      paint: {
-        "heatmap-weight": 0,
-        "heatmap-intensity": 1,
-        "heatmap-opacity": 0.8,
-        // Density ≈ weight (risk level / 4); colours match the risk legend. Calm areas
-        // (CALM_WEIGHT) get a faint green wash; no data stays transparent.
-        "heatmap-color": [
-          "interpolate",
-          ["linear"],
-          ["heatmap-density"],
-          0, "rgba(58,157,93,0)",
-          0.03, "rgba(58,157,93,0.14)",
-          0.15, "rgba(58,157,93,0.24)",
-          0.25, "rgba(226,177,31,0.5)",
-          0.5, "rgba(232,116,42,0.62)",
-          0.75, "rgba(207,58,46,0.7)",
-          1, "rgba(123,45,142,0.78)",
-        ],
+  for (const id of HEAT_LAYERS) {
+    map.addLayer(
+      {
+        id,
+        type: "heatmap",
+        source: "heat",
+        paint: {
+          "heatmap-weight": 0,
+          "heatmap-intensity": 1,
+          "heatmap-opacity": 0,
+          "heatmap-opacity-transition": { duration: prefersMotion() ? HOUR_CHANGE_MS : 0, delay: 0 },
+          // Density ≈ weight (risk level / 4); colours match the risk legend. Calm areas
+          // (CALM_WEIGHT) get a faint green wash; no data stays transparent.
+          "heatmap-color": [
+            "interpolate",
+            ["linear"],
+            ["heatmap-density"],
+            0, "rgba(58,157,93,0)",
+            0.03, "rgba(58,157,93,0.2)",
+            0.15, "rgba(58,157,93,0.32)",
+            0.25, "rgba(226,177,31,0.5)",
+            0.5, "rgba(232,116,42,0.62)",
+            0.75, "rgba(207,58,46,0.7)",
+            1, "rgba(123,45,142,0.78)",
+          ],
+        },
       },
-    },
-    firstLabelLayer,
-  );
+      firstLabelLayer,
+    );
+  }
 
   // Soft green halo under the recommended route, independent of which route is selected.
   map.addLayer({
@@ -342,9 +410,26 @@ function addLayers(map: maplibregl.Map) {
       "circle-stroke-width": 1.5,
     },
   });
+  // Ring around the hovered checkpoint; the filter is swapped as the pointer moves.
+  map.addLayer({
+    id: "checkpoint-hover",
+    type: "circle",
+    source: "checkpoints",
+    filter: ["==", ["get", "routeId"], -1],
+    paint: {
+      "circle-color": ["get", "color"],
+      "circle-radius": 7,
+      "circle-stroke-color": "#17241D",
+      "circle-stroke-width": 2.5,
+    },
+  });
 }
 
-function bindInteractions(map: maplibregl.Map, select: (id: number) => void): maplibregl.Popup {
+function bindInteractions(
+  map: maplibregl.Map,
+  select: (id: number) => void,
+  hover: (checkpoint: CheckpointRef | null) => void,
+): maplibregl.Popup {
   // closeOnClick is off: the default would close the popup on the same click that moves it to
   // another checkpoint. Clicks on empty map close it instead (below).
   const popup = new maplibregl.Popup({ closeButton: true, closeOnClick: false, maxWidth: "280px", className: "checkpoint-popup" });
@@ -367,6 +452,11 @@ function bindInteractions(map: maplibregl.Map, select: (id: number) => void): ma
   map.on("click", (event) => {
     if (!map.queryRenderedFeatures(event.point, { layers: ["checkpoint-hit"] }).length) popup.remove();
   });
+  map.on("mousemove", "checkpoint-hit", (event) => {
+    const properties = event.features?.[0]?.properties;
+    if (properties) hover({ routeId: properties.routeId, index: properties.index });
+  });
+  map.on("mouseleave", "checkpoint-hit", () => hover(null));
   for (const layer of ["checkpoint-hit", "route-hit"]) {
     map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
     map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
@@ -437,6 +527,7 @@ type CheckpointProperties = ReturnType<typeof checkpointProperties>;
 function checkpointProperties(route: PlannedRoute, cp: Checkpoint) {
   return {
     routeId: route.id,
+    index: cp.index,
     routeLabel: route.label,
     color: riskColor(cp.risk),
     risk: cp.risk ?? "",
@@ -513,10 +604,12 @@ function withAriaLabel(marker: maplibregl.Marker, label: string): maplibregl.Mar
   return marker;
 }
 
+/** A small pin: the label stands above the point on a stem, so the truck can sit on the point itself. */
 function endpointMarker(role: string, label: string, position: [number, number]): maplibregl.Marker {
-  const root = el("div", "endpoint", role);
+  const root = el("div", "endpoint-pin");
   root.title = `${role}: ${label}`;
-  return new maplibregl.Marker({ element: root }).setLngLat(position);
+  root.append(el("span", "endpoint", role), el("span", "endpoint-pin__stem"), el("span", "endpoint-pin__dot"));
+  return new maplibregl.Marker({ element: root, anchor: "bottom", offset: [0, 4] }).setLngLat(position);
 }
 
 function truckMarker(route: PlannedRoute): maplibregl.Marker {

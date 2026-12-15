@@ -1,5 +1,5 @@
 import { CircleCheckIcon, CloudOffIcon } from "lucide-react";
-import type { CSSProperties } from "react";
+import { memo, type CSSProperties } from "react";
 import { formatTime } from "../format";
 import { RISK_LABEL, riskColor } from "../risk";
 import type { Checkpoint, PlannedRoute, RiskKey } from "../types";
@@ -56,7 +56,8 @@ interface Props {
 }
 
 /** What the driver will meet on the selected route, in driving order. Each stretch is clickable. */
-export function RouteWeather({ route, onFocus }: Props) {
+/** Memoised for the same reason as RouteList: it doesn't change with the forecast hour. */
+export const RouteWeather = memo(function RouteWeather({ route, onFocus }: Props) {
   const stretches = weatherStretches(route.checkpoints);
   const unknown = route.summary.unknown_miles;
 
@@ -104,7 +105,7 @@ export function RouteWeather({ route, onFocus }: Props) {
       )}
     </section>
   );
-}
+});
 
 function RiskTag({ risk }: { risk: RiskKey }) {
   return (
