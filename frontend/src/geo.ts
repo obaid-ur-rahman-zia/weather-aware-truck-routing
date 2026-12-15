@@ -48,6 +48,9 @@ export function sliceLine(coords: LngLat[], cumulative: number[], from: number, 
 export interface RiskSegment {
   coordinates: LngLat[];
   risk: RiskKey | null;
+  /** Miles from the origin where the segment starts and ends. */
+  from: number;
+  to: number;
 }
 
 /**
@@ -59,7 +62,7 @@ export function splitByCheckpointRisk(coords: LngLat[], totalMiles: number, chec
   return checkpoints.map((checkpoint, i) => {
     const from = i === 0 ? 0 : (checkpoints[i - 1].mile + checkpoint.mile) / 2;
     const to = i === checkpoints.length - 1 ? totalMiles : (checkpoint.mile + checkpoints[i + 1].mile) / 2;
-    return { coordinates: sliceLine(coords, cumulative, from, to), risk: checkpoint.risk };
+    return { coordinates: sliceLine(coords, cumulative, from, to), risk: checkpoint.risk, from, to };
   });
 }
 

@@ -26,6 +26,23 @@
 .map {
   position: absolute;
   inset: 0;
+  /* What shows around the globe: a dusky blue-green, lighter behind the planet like a lit haze. */
+  background: radial-gradient(ellipse at 50% 48%, #3f5a63 0%, #22343a 45%, #152227 100%);
+}
+
+/* Map markers fade in as they're added (start/end with the flight, route labels after the
+   lines finish drawing). Opacity only: MapLibre owns the marker's transform. */
+@keyframes marker-in {
+  from {
+    opacity: 0;
+  }
+}
+.endpoint,
+.route-label {
+  animation: marker-in 450ms ease-out both;
+}
+.endpoint {
+  animation-delay: 300ms;
 }
 
 /* Recommendation: a guide sign ------------------------------------------------------------ */

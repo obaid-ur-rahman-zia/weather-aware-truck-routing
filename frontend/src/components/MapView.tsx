@@ -2,14 +2,31 @@ import maplibregl, { type ExpressionSpecification, type GeoJSONSource } from "ma
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDateTime, formatDuration, formatMiles, routeLetter } from "../format";
-import { cumulativeMiles, mileAtTime, pointAtMile, splitByCheckpointRisk } from "../geo";
+import { cumulativeMiles, mileAtTime, pointAtMile, sliceLine, splitByCheckpointRisk, type RiskSegment } from "../geo";
 import { buildHeatFeatures, radiusExpression, weightKey } from "../heat";
 import { RISK_LABEL, riskColor, type HeatMetric } from "../risk";
-import type { Checkpoint, HeatmapData, PlannedRoute, RiskKey, TripPlan } from "../types";
+import type { Checkpoint, HeatmapData, LngLat, PlannedRoute, RiskKey, TripPlan } from "../types";
 
 const STYLE_URL = "https://tiles.openfreemap.org/styles/positron";
 const SIGN_GREEN = "#0B5D3B";
 const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
+
+// The map opens on the whole globe and settles over the continental US.
+const GLOBE_VIEW = { center: [-62, 26] as LngLat, zoom: 1.15 };
+const US_VIEW = { center: [-98.5, 39.5] as LngLat, zoom: 3.3 };
+// A thin pale-blue atmosphere that fades out once the globe is zoomed in far enough to look flat.
+const SKY: maplibregl.SkySpecification = {
+  "sky-color": "#bcd6e6",
+  "horizon-color": "#e6eff3",
+  "fog-color": "#f4f7f6",
+  "sky-horizon-blend": 0.6,
+  "horizon-fog-blend": 0.6,
+  "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 1, 4, 0.8, 7, 0],
+};
+const ROUTE_DRAW_MS = 1900;
+const TRUCK_TWEEN_MS = 320;
+
+const prefersMotion = () => !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 interface Props {
   plan: TripPlan | null;
@@ -30,21 +47,30 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
   const [ready, setReady] = useState(false);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const selectedRef = useRef(selectedId);
+  selectedRef.current = selectedId;
 
   // --- Create the map once --------------------------------------------------------------------
   useEffect(() => {
     const map = new maplibregl.Map({
       container: containerRef.current!,
       style: STYLE_URL,
-      center: [-98.5, 39.5],
-      zoom: 3.3,
+      ...(prefersMotion() ? GLOBE_VIEW : US_VIEW),
       attributionControl: { compact: true },
     });
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+    map.addControl(new maplibregl.GlobeControl(), "top-right");
+    map.on("style.load", () => {
+      map.setProjection({ type: "globe" });
+      map.setSky(SKY);
+    });
     map.on("load", () => {
       addLayers(map);
       popupRef.current = bindInteractions(map, (id) => onSelectRef.current(id));
       setReady(true);
+      // One opening move: the globe turns and the camera comes down over the US. A trip planned
+      // before it finishes takes over the camera, which is fine.
+      if (prefersMotion()) map.flyTo({ ...US_VIEW, duration: 2800, curve: 1.2, essential: true });
     });
     mapRef.current = map;
     return () => map.remove();
@@ -56,25 +82,26 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
     [plan],
   );
 
-  // --- New plan: routes, checkpoints, labels, endpoints, fit view ------------------------------
+  // Per-route risk-coloured pieces, each with its mile range so the draw-in can cut through them.
+  const routeSegments = useMemo(
+    () => plan?.routes.map((route) => splitByCheckpointRisk(route.geometry.coordinates, route.distance_miles, route.checkpoints)) ?? [],
+    [plan],
+  );
+
+  // --- New plan: fly there, draw the routes in from the origin, then show checkpoints/labels ---
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
     popupRef.current?.remove(); // its weather belongs to the previous plan
-    source(map, "routes").setData(plan ? routeLines(plan.routes) : EMPTY);
-    source(map, "route-risk").setData(plan ? riskSegments(plan.routes) : EMPTY);
-    source(map, "checkpoints").setData(plan ? checkpointPoints(plan.routes) : EMPTY);
-    if (!plan) return;
+    source(map, "checkpoints").setData(EMPTY);
+    if (!plan) {
+      source(map, "routes").setData(EMPTY);
+      source(map, "route-risk").setData(EMPTY);
+      return;
+    }
+    const motion = prefersMotion();
 
     const markers = [
-      ...plan.routes.map((route, i) =>
-        withAriaLabel(
-          routeLabelMarker(route, pointAtMile(route.geometry.coordinates, routeMiles[i], route.distance_miles * LABEL_POSITION[i % 3]), () =>
-            onSelectRef.current(route.id),
-          ).addTo(map),
-          `Select ${route.label}`,
-        ),
-      ),
       withAriaLabel(endpointMarker("Start", plan.origin.label, [plan.origin.lng, plan.origin.lat]).addTo(map), `Start: ${plan.origin.label}`),
       withAriaLabel(endpointMarker("End", plan.destination.label, [plan.destination.lng, plan.destination.lat]).addTo(map), `End: ${plan.destination.label}`),
     ];
@@ -82,9 +109,29 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
     const bounds = new maplibregl.LngLatBounds();
     plan.routes.forEach((route) => bounds.extend(route.bbox));
     const narrow = window.innerWidth < 800;
-    map.fitBounds(bounds, { padding: narrow ? 30 : { top: 60, left: 60, right: 60, bottom: 190 }, duration: 800 });
-    return () => markers.forEach((marker) => marker.remove());
-  }, [plan, ready, routeMiles]);
+    const camera = map.cameraForBounds(bounds, { padding: narrow ? 30 : { top: 60, left: 60, right: 60, bottom: 190 } });
+    if (camera) map.flyTo({ ...camera, duration: motion ? 2200 : 0, curve: 1.5, essential: true });
+
+    const drawAt = (progress: number) => {
+      source(map, "routes").setData(routeLines(plan.routes, routeMiles, progress));
+      source(map, "route-risk").setData(riskLines(plan.routes, routeMiles, routeSegments, progress));
+    };
+    const finish = () => {
+      source(map, "checkpoints").setData(checkpointPoints(plan.routes));
+      plan.routes.forEach((route, i) => {
+        const position = pointAtMile(route.geometry.coordinates, routeMiles[i], route.distance_miles * LABEL_POSITION[i % 3]);
+        const marker = routeLabelMarker(route, position, () => onSelectRef.current(route.id));
+        marker.getElement().classList.toggle("is-selected", route.id === selectedRef.current);
+        markers.push(withAriaLabel(marker.addTo(map), `Select ${route.label}`));
+      });
+    };
+    // The lines start drawing a moment after the camera sets off, so they grow in as it lands.
+    const stop = animate(motion ? ROUTE_DRAW_MS : 0, motion ? 450 : 0, drawAt, finish);
+    return () => {
+      stop();
+      markers.forEach((marker) => marker.remove());
+    };
+  }, [plan, ready, routeMiles, routeSegments]);
 
   // --- Selected route: emphasise it via paint properties (no data upload) ----------------------
   useEffect(() => {
@@ -140,18 +187,33 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
     };
   }, [plan, ready]);
 
+  // Trucks glide along their route to the new hour instead of jumping (the slider moves an hour
+  // per step, which can be dozens of miles).
+  const truckMiles = useRef<(number | null)[]>([]);
+  useEffect(() => {
+    truckMiles.current = [];
+  }, [plan]);
   useEffect(() => {
     if (!ready || !plan || !forecastStart) return;
     const time = Date.parse(forecastStart) + hour * 3_600_000;
-    plan.routes.forEach((route, i) => {
-      const marker = truckMarkers.current[i];
-      if (!marker) return;
-      const mile = mileAtTime(route.checkpoints, time);
-      const element = marker.getElement();
-      element.hidden = mile === null;
-      if (mile !== null) marker.setLngLat(pointAtMile(route.geometry.coordinates, routeMiles[i], mile));
-      element.classList.toggle("is-selected", route.id === selectedId);
-    });
+    const from = plan.routes.map((_, i) => truckMiles.current[i] ?? null);
+    const to = plan.routes.map((route) => mileAtTime(route.checkpoints, time));
+    const place = (progress: number) => {
+      plan.routes.forEach((route, i) => {
+        const marker = truckMarkers.current[i];
+        if (!marker) return;
+        const start = from[i];
+        const end = to[i];
+        // Appearing, leaving or the first placement: no glide.
+        const mile = end === null ? null : start === null ? end : start + (end - start) * progress;
+        truckMiles.current[i] = mile;
+        const element = marker.getElement();
+        element.hidden = mile === null;
+        if (mile !== null) marker.setLngLat(pointAtMile(route.geometry.coordinates, routeMiles[i], mile));
+        element.classList.toggle("is-selected", route.id === selectedId);
+      });
+    };
+    return animate(prefersMotion() ? TRUCK_TWEEN_MS : 0, 0, place, () => {});
   }, [ready, plan, forecastStart, hour, routeMiles, selectedId]);
 
   // --- Focus a checkpoint (from the weather list) ---------------------------------------------
@@ -162,7 +224,7 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
     const checkpoint = route?.checkpoints.find((cp) => cp.index === focus.index);
     if (!route || !checkpoint) return;
     const position: [number, number] = [checkpoint.lng, checkpoint.lat];
-    map.flyTo({ center: position, zoom: Math.max(map.getZoom(), 7.5), duration: 900 });
+    map.flyTo({ center: position, zoom: Math.max(map.getZoom(), 7.5), duration: prefersMotion() ? 1400 : 0, curve: 1.4, essential: true });
     popupRef.current?.setLngLat(position).setDOMContent(checkpointPopup(checkpointProperties(route, checkpoint))).addTo(map);
   }, [focus, ready, plan]);
 
@@ -171,6 +233,29 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
 
 // Stagger route labels along their routes so they don't stack on top of each other.
 const LABEL_POSITION = [0.45, 0.55, 0.35];
+
+/**
+ * Run `frame(progress)` with an eased 0→1 progress over `duration` ms after `delay` ms, then
+ * `done()`. With no duration it jumps straight to the end. Returns a cancel function.
+ */
+function animate(duration: number, delay: number, frame: (progress: number) => void, done: () => void): () => void {
+  if (duration <= 0) {
+    frame(1);
+    done();
+    return () => {};
+  }
+  let handle = 0;
+  const start = performance.now() + delay;
+  frame(0);
+  const tick = (now: number) => {
+    const t = Math.min(1, Math.max(0, (now - start) / duration));
+    frame(t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2); // ease-in-out cubic
+    if (t < 1) handle = requestAnimationFrame(tick);
+    else done();
+  };
+  handle = requestAnimationFrame(tick);
+  return () => cancelAnimationFrame(handle);
+}
 
 function source(map: maplibregl.Map, id: string): GeoJSONSource {
   return map.getSource(id) as GeoJSONSource;
@@ -291,27 +376,45 @@ function bindInteractions(map: maplibregl.Map, select: (id: number) => void): ma
 
 // --- GeoJSON builders ------------------------------------------------------------------------
 
-function routeLines(routes: PlannedRoute[]): GeoJSON.FeatureCollection {
+// `progress` (0–1) is how much of each route has been drawn in, measured from the origin.
+
+function routeLines(routes: PlannedRoute[], miles: number[][], progress = 1): GeoJSON.FeatureCollection {
   return {
     type: "FeatureCollection",
-    features: routes.map((route) => ({
-      type: "Feature",
-      geometry: route.geometry,
-      properties: { routeId: route.id, recommended: route.recommended },
-    })),
+    features: routes.flatMap((route, i) => {
+      if (progress <= 0) return [];
+      const coordinates =
+        progress >= 1 ? route.geometry.coordinates : sliceLine(route.geometry.coordinates, miles[i], 0, route.distance_miles * progress);
+      return [
+        {
+          type: "Feature" as const,
+          geometry: { type: "LineString" as const, coordinates },
+          properties: { routeId: route.id, recommended: route.recommended },
+        },
+      ];
+    }),
   };
 }
 
-function riskSegments(routes: PlannedRoute[]): GeoJSON.FeatureCollection {
+function riskLines(routes: PlannedRoute[], miles: number[][], segments: RiskSegment[][], progress = 1): GeoJSON.FeatureCollection {
   return {
     type: "FeatureCollection",
-    features: routes.flatMap((route) =>
-      splitByCheckpointRisk(route.geometry.coordinates, route.distance_miles, route.checkpoints).map((segment) => ({
-        type: "Feature" as const,
-        geometry: { type: "LineString" as const, coordinates: segment.coordinates },
-        properties: { routeId: route.id, color: riskColor(segment.risk) },
-      })),
-    ),
+    features: routes.flatMap((route, i) => {
+      const reached = route.distance_miles * progress;
+      return segments[i]
+        .filter((segment) => progress >= 1 || segment.from < reached)
+        .map((segment) => ({
+          type: "Feature" as const,
+          geometry: {
+            type: "LineString" as const,
+            coordinates:
+              progress >= 1 || segment.to <= reached
+                ? segment.coordinates
+                : sliceLine(route.geometry.coordinates, miles[i], segment.from, reached),
+          },
+          properties: { routeId: route.id, color: riskColor(segment.risk) },
+        }));
+    }),
   };
 }
 
