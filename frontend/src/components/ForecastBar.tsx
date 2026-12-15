@@ -1,0 +1,132 @@
+import { useEffect } from "react";
+import { formatDateTime } from "../format";
+import { HEAT_METRICS, type HeatMetric, RISK_COLOR, RISK_KEYS, RISK_LABEL } from "../risk";
+import type { PlannedRoute } from "../types";
+
+// Matches the faint green wash the heatmap paints over calm areas.
+const CALM_SWATCH = "rgba(58,157,93,0.3)";
+
+const LEGEND_STOPS: Record<HeatMetric, string[]> = {
+  risk: RISK_KEYS.map((key) => RISK_LABEL[key]),
+  wind: ["< 25", "25", "35", "45", "55+ mph"],
+  rain: ["< 0.10", "0.10", "0.25", "0.50", "> 1.00 in/hr"],
+  snow: ["< 0.5", "0.5", "1.0", "2.0", "> 3.0 in/hr"],
+};
+
+interface Props {
+  startIso: string;
+  hours: number; // number of hourly steps, e.g. 49 for 0–48 h
+  hour: number;
+  onHourChange: (hour: number) => void;
+  playing: boolean;
+  onPlayingChange: (playing: boolean) => void;
+  metric: HeatMetric;
+  onMetricChange: (metric: HeatMetric) => void;
+  selectedRoute: PlannedRoute | null;
+  status: "loading" | "ready" | "error";
+  onRetry: () => void;
+}
+
+export function ForecastBar(props: Props) {
+  const { startIso, hours, hour, onHourChange, playing, onPlayingChange, metric, onMetricChange, selectedRoute, status } = props;
+  const maxHour = hours - 1;
+  const start = Date.parse(startIso);
+  const current = start + hour * 3_600_000;
+
+  // Advance one hour every 600 ms while playing; loop back to the start at the end.
+  useEffect(() => {
+    if (!playing) return;
+    const timer = window.setInterval(() => onHourChange(hour >= maxHour ? 0 : hour + 1), 600);
+    return () => window.clearInterval(timer);
+  }, [playing, hour, maxHour, onHourChange]);
+
+  // Highlight on the track when the selected route's truck is on the road.
+  const tripWindow = selectedRoute ? windowPercent(selectedRoute, start, maxHour) : null;
+
+  return (
+    <section className="forecast-bar" aria-label="Weather forecast along the corridor">
+      <div className="forecast-bar__top">
+        <button
+          type="button"
+          className="play-button"
+          onClick={() => onPlayingChange(!playing)}
+          aria-label={playing ? "Pause forecast animation" : "Play forecast animation"}
+          disabled={status !== "ready"}
+        >
+          {playing ? "❚❚" : "▶"}
+        </button>
+        <div className="forecast-bar__time">
+          <strong>{formatDateTime(current)}</strong>
+          <span>{hour === 0 ? "Departure hour" : `Departure +${hour} h`}</span>
+        </div>
+        <div className="segmented segmented--small" role="radiogroup" aria-label="Heatmap shows">
+          {HEAT_METRICS.map((option) => (
+            <label key={option.key} className={option.key === metric ? "segmented__option is-active" : "segmented__option"}>
+              <input type="radio" name="metric" checked={option.key === metric} onChange={() => onMetricChange(option.key)} />
+              {option.label}
+            </label>
+          ))}
+        </div>
+      </div>
+
+      <div className="slider">
+        {tripWindow && (
+          <span
+            className="slider__trip"
+            style={{ left: `${tripWindow.left}%`, width: `${tripWindow.width}%` }}
+            title={`${selectedRoute?.label} on the road`}
+          />
+        )}
+        <input
+          type="range"
+          min={0}
+          max={maxHour}
+          step={1}
+          value={hour}
+          onChange={(e) => {
+            onPlayingChange(false);
+            onHourChange(Number(e.target.value));
+          }}
+          aria-label="Forecast hour"
+          aria-valuetext={formatDateTime(current)}
+          disabled={status !== "ready"}
+        />
+        <div className="slider__ticks" aria-hidden="true">
+          {[0, 12, 24, 36, 48].map((tick) => (
+            <span key={tick}>+{tick} h</span>
+          ))}
+        </div>
+      </div>
+
+      <div className="forecast-bar__bottom">
+        {status === "loading" && <span className="muted">Loading corridor forecast…</span>}
+        {status === "error" && (
+          <span className="error-inline">
+            Corridor forecast unavailable.{" "}
+            <button type="button" className="link-button" onClick={props.onRetry}>
+              Try again
+            </button>
+          </span>
+        )}
+        {status === "ready" && (
+          <div className="legend" aria-label="Heatmap legend">
+            {LEGEND_STOPS[metric].map((label, i) => (
+              <span key={label} className="legend__item">
+                <i style={{ background: i === 0 ? CALM_SWATCH : RISK_COLOR[RISK_KEYS[i]] }} />
+                {label}
+              </span>
+            ))}
+          </div>
+        )}
+        {selectedRoute && <span className="muted forecast-bar__hint">Band on the slider: {selectedRoute.label} on the road</span>}
+      </div>
+    </section>
+  );
+}
+
+function windowPercent(route: PlannedRoute, start: number, maxHour: number) {
+  const toPercent = (time: number) => Math.min(Math.max(((time - start) / 3_600_000 / maxHour) * 100, 0), 100);
+  const left = toPercent(Date.parse(route.departure));
+  const right = toPercent(Date.parse(route.arrival));
+  return right > left ? { left, width: right - left } : null;
+}

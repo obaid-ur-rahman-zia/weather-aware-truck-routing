@@ -1,0 +1,363 @@
+import maplibregl, { type ExpressionSpecification, type GeoJSONSource, type MapGeoJSONFeature } from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { formatDateTime, formatDuration, formatMiles, routeLetter } from "../format";
+import { cumulativeMiles, mileAtTime, pointAtMile, splitByCheckpointRisk } from "../geo";
+import { buildHeatFeatures, radiusExpression, weightKey } from "../heat";
+import { RISK_LABEL, riskColor, type HeatMetric } from "../risk";
+import type { HeatmapData, PlannedRoute, RiskKey, TripPlan } from "../types";
+
+const STYLE_URL = "https://tiles.openfreemap.org/styles/positron";
+const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
+
+interface Props {
+  plan: TripPlan | null;
+  heatmap: HeatmapData | null;
+  selectedId: number;
+  onSelect: (id: number) => void;
+  forecastStart: string | null; // ISO time of slider hour 0
+  hour: number;
+  metric: HeatMetric;
+}
+
+export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, hour, metric }: Props) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const [ready, setReady] = useState(false);
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+
+  // --- Create the map once --------------------------------------------------------------------
+  useEffect(() => {
+    const map = new maplibregl.Map({
+      container: containerRef.current!,
+      style: STYLE_URL,
+      center: [-98.5, 39.5],
+      zoom: 3.3,
+      attributionControl: { compact: true },
+    });
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+    map.on("load", () => {
+      addLayers(map);
+      bindInteractions(map, (id) => onSelectRef.current(id));
+      setReady(true);
+    });
+    mapRef.current = map;
+    return () => map.remove();
+  }, []);
+
+  // Per-route cumulative miles, reused for labels and truck positions.
+  const routeMiles = useMemo(
+    () => plan?.routes.map((route) => cumulativeMiles(route.geometry.coordinates, route.distance_miles)) ?? [],
+    [plan],
+  );
+
+  // --- New plan: routes, checkpoints, labels, endpoints, fit view ------------------------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    source(map, "routes").setData(plan ? routeLines(plan.routes) : EMPTY);
+    source(map, "route-risk").setData(plan ? riskSegments(plan.routes) : EMPTY);
+    source(map, "checkpoints").setData(plan ? checkpointPoints(plan.routes) : EMPTY);
+    if (!plan) return;
+
+    const markers = [
+      ...plan.routes.map((route, i) =>
+        routeLabelMarker(route, pointAtMile(route.geometry.coordinates, routeMiles[i], route.distance_miles * LABEL_POSITION[i % 3]), () =>
+          onSelectRef.current(route.id),
+        ).addTo(map),
+      ),
+      endpointMarker("Start", plan.origin.label, [plan.origin.lng, plan.origin.lat]).addTo(map),
+      endpointMarker("End", plan.destination.label, [plan.destination.lng, plan.destination.lat]).addTo(map),
+    ];
+
+    const bounds = new maplibregl.LngLatBounds();
+    plan.routes.forEach((route) => bounds.extend(route.bbox));
+    const narrow = window.innerWidth < 800;
+    map.fitBounds(bounds, { padding: narrow ? 30 : { top: 60, left: 60, right: 60, bottom: 190 }, duration: 800 });
+    return () => markers.forEach((marker) => marker.remove());
+  }, [plan, ready, routeMiles]);
+
+  // --- Selected route: emphasise it via paint properties (no data upload) ----------------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    const isSelected: ExpressionSpecification = ["==", ["get", "routeId"], selectedId];
+    map.setPaintProperty("route-casing", "line-width", ["case", isSelected, 11, 6]);
+    map.setPaintProperty("route-casing", "line-color", ["case", isSelected, "#17241D", "#FFFFFF"]);
+    map.setPaintProperty("route-risk", "line-width", ["case", isSelected, 6, 3]);
+    map.setPaintProperty("route-risk", "line-opacity", ["case", isSelected, 1, 0.55]);
+    map.setPaintProperty("checkpoints", "circle-radius", ["case", isSelected, 5.5, 3.5]);
+    map.setPaintProperty("checkpoints", "circle-opacity", ["case", isSelected, 1, 0.55]);
+    map.setPaintProperty("checkpoints", "circle-stroke-opacity", ["case", isSelected, 1, 0.55]);
+    for (const layer of ["route-casing", "route-risk"]) map.setLayoutProperty(layer, "line-sort-key", ["case", isSelected, 1, 0]);
+    map.setLayoutProperty("checkpoints", "circle-sort-key", ["case", isSelected, 1, 0]);
+    document.querySelectorAll<HTMLElement>(".route-label").forEach((el) => {
+      el.classList.toggle("is-selected", el.dataset.routeId === String(selectedId));
+    });
+  }, [selectedId, ready, plan]);
+
+  // --- Heatmap data: uploaded once per response ------------------------------------------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    source(map, "heat").setData(heatmap ? buildHeatFeatures(heatmap) : EMPTY);
+    if (heatmap && heatmap.points.length) {
+      const latitude = heatmap.points.reduce((sum, p) => sum + p[1], 0) / heatmap.points.length;
+      map.setPaintProperty("heat", "heatmap-radius", radiusExpression(heatmap.spacing_km, latitude));
+    }
+  }, [heatmap, ready]);
+
+  // --- Slider / metric: only switch which property the heatmap reads --------------------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready) return;
+    map.setPaintProperty("heat", "heatmap-weight", ["coalesce", ["get", weightKey(metric, hour)], 0]);
+  }, [hour, metric, ready]);
+
+  // --- Truck positions at the slider's hour ----------------------------------------------------
+  const truckMarkers = useRef<maplibregl.Marker[]>([]);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready || !plan) return;
+    truckMarkers.current = plan.routes.map((route) => truckMarker(route).addTo(map));
+    return () => {
+      truckMarkers.current.forEach((marker) => marker.remove());
+      truckMarkers.current = [];
+    };
+  }, [plan, ready]);
+
+  useEffect(() => {
+    if (!ready || !plan || !forecastStart) return;
+    const time = Date.parse(forecastStart) + hour * 3_600_000;
+    plan.routes.forEach((route, i) => {
+      const marker = truckMarkers.current[i];
+      if (!marker) return;
+      const mile = mileAtTime(route.checkpoints, time);
+      const element = marker.getElement();
+      element.hidden = mile === null;
+      if (mile !== null) marker.setLngLat(pointAtMile(route.geometry.coordinates, routeMiles[i], mile));
+      element.classList.toggle("is-selected", route.id === selectedId);
+    });
+  }, [ready, plan, forecastStart, hour, routeMiles, selectedId]);
+
+  return <div ref={containerRef} className="map" role="region" aria-label="Map of route options" />;
+}
+
+// Stagger route labels along their routes so they don't stack on top of each other.
+const LABEL_POSITION = [0.45, 0.55, 0.35];
+
+function source(map: maplibregl.Map, id: string): GeoJSONSource {
+  return map.getSource(id) as GeoJSONSource;
+}
+
+function addLayers(map: maplibregl.Map) {
+  for (const id of ["heat", "routes", "route-risk", "checkpoints"]) map.addSource(id, { type: "geojson", data: EMPTY });
+
+  // Heatmap sits under the map's labels so place names stay readable.
+  const firstLabelLayer = map.getStyle().layers.find((layer) => layer.type === "symbol")?.id;
+  map.addLayer(
+    {
+      id: "heat",
+      type: "heatmap",
+      source: "heat",
+      paint: {
+        "heatmap-weight": 0,
+        "heatmap-intensity": 1,
+        "heatmap-opacity": 0.8,
+        // Density ≈ weight (risk level / 4); colours match the risk legend. Calm areas
+        // (CALM_WEIGHT) get a faint green wash; no data stays transparent.
+        "heatmap-color": [
+          "interpolate",
+          ["linear"],
+          ["heatmap-density"],
+          0, "rgba(58,157,93,0)",
+          0.03, "rgba(58,157,93,0.14)",
+          0.15, "rgba(58,157,93,0.24)",
+          0.25, "rgba(226,177,31,0.5)",
+          0.5, "rgba(232,116,42,0.62)",
+          0.75, "rgba(207,58,46,0.7)",
+          1, "rgba(123,45,142,0.78)",
+        ],
+      },
+    },
+    firstLabelLayer,
+  );
+
+  map.addLayer({
+    id: "route-casing",
+    type: "line",
+    source: "routes",
+    layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": "#FFFFFF", "line-width": 6 },
+  });
+  map.addLayer({
+    id: "route-risk",
+    type: "line",
+    source: "route-risk",
+    layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": ["get", "color"], "line-width": 3 },
+  });
+  // Invisible wide line: makes routes easy to click.
+  map.addLayer({
+    id: "route-hit",
+    type: "line",
+    source: "routes",
+    paint: { "line-color": "#000", "line-opacity": 0, "line-width": 18 },
+  });
+  map.addLayer({
+    id: "checkpoints",
+    type: "circle",
+    source: "checkpoints",
+    paint: {
+      "circle-color": ["get", "color"],
+      "circle-radius": 3.5,
+      "circle-stroke-color": "#FFFFFF",
+      "circle-stroke-width": 1.5,
+    },
+  });
+}
+
+function bindInteractions(map: maplibregl.Map, select: (id: number) => void) {
+  const popup = new maplibregl.Popup({ closeButton: true, maxWidth: "280px", className: "checkpoint-popup" });
+
+  map.on("click", "checkpoints", (event) => {
+    const feature = event.features?.[0];
+    if (!feature) return;
+    select(feature.properties.routeId);
+    popup
+      .setLngLat((feature.geometry as GeoJSON.Point).coordinates as [number, number])
+      .setDOMContent(checkpointPopup(feature))
+      .addTo(map);
+  });
+  map.on("click", "route-hit", (event) => {
+    // A checkpoint click also hits the route underneath; let the checkpoint handler win.
+    if (map.queryRenderedFeatures(event.point, { layers: ["checkpoints"] }).length) return;
+    const feature = event.features?.[0];
+    if (feature) select(feature.properties.routeId);
+  });
+  for (const layer of ["checkpoints", "route-hit"]) {
+    map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
+    map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
+  }
+}
+
+// --- GeoJSON builders ------------------------------------------------------------------------
+
+function routeLines(routes: PlannedRoute[]): GeoJSON.FeatureCollection {
+  return {
+    type: "FeatureCollection",
+    features: routes.map((route) => ({ type: "Feature", geometry: route.geometry, properties: { routeId: route.id } })),
+  };
+}
+
+function riskSegments(routes: PlannedRoute[]): GeoJSON.FeatureCollection {
+  return {
+    type: "FeatureCollection",
+    features: routes.flatMap((route) =>
+      splitByCheckpointRisk(route.geometry.coordinates, route.distance_miles, route.checkpoints).map((segment) => ({
+        type: "Feature" as const,
+        geometry: { type: "LineString" as const, coordinates: segment.coordinates },
+        properties: { routeId: route.id, color: riskColor(segment.risk) },
+      })),
+    ),
+  };
+}
+
+function checkpointPoints(routes: PlannedRoute[]): GeoJSON.FeatureCollection {
+  return {
+    type: "FeatureCollection",
+    features: routes.flatMap((route) =>
+      route.checkpoints.map((cp) => ({
+        type: "Feature" as const,
+        geometry: { type: "Point" as const, coordinates: [cp.lng, cp.lat] },
+        // Feature properties must be flat values: MapLibre serialises nested ones to strings.
+        properties: {
+          routeId: route.id,
+          routeLabel: route.label,
+          color: riskColor(cp.risk),
+          risk: cp.risk ?? "",
+          mile: cp.mile,
+          eta: cp.eta,
+          available: cp.forecast_available,
+          wind: cp.wind_mph ?? -1,
+          rain: cp.rain_in_hr ?? -1,
+          snow: cp.snow_in_hr ?? -1,
+          reasons: cp.reasons.join("; "),
+        },
+      })),
+    ),
+  };
+}
+
+// --- DOM for popups and markers (built with textContent, never innerHTML) -------------------
+
+function el(tag: string, className?: string, text?: string): HTMLElement {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function checkpointPopup(feature: MapGeoJSONFeature): HTMLElement {
+  const p = feature.properties;
+  const root = el("div", "popup");
+  root.append(el("p", "popup__title", `${p.routeLabel}, mile ${Math.round(p.mile)}`));
+  root.append(el("p", "popup__eta", `Truck arrives ${formatDateTime(p.eta)}`));
+
+  if (!p.available) {
+    root.append(el("p", "popup__note", "No forecast yet: this arrival time is beyond the 16-day forecast window."));
+    return root;
+  }
+  const risk = p.risk as RiskKey;
+  const badge = el("p", "popup__risk", `${RISK_LABEL[risk]} risk`);
+  badge.style.setProperty("--risk-color", riskColor(risk));
+  if (risk === "moderate") badge.style.color = "#1d2622"; // white on amber is too low-contrast
+  root.append(badge);
+
+  const table = el("dl", "popup__weather");
+  for (const [label, value] of [
+    ["Wind", `${p.wind} mph`],
+    ["Rain", `${Number(p.rain).toFixed(2)} in/hr`],
+    ["Snow", `${Number(p.snow).toFixed(2)} in/hr`],
+  ]) {
+    const row = el("div");
+    row.append(el("dt", undefined, label), el("dd", undefined, value));
+    table.append(row);
+  }
+  root.append(table);
+  if (p.reasons) root.append(el("p", "popup__note", `Driven by: ${p.reasons}`));
+  return root;
+}
+
+function routeLabelMarker(route: PlannedRoute, position: [number, number], onClick: () => void): maplibregl.Marker {
+  const root = el("button", "route-label");
+  root.setAttribute("type", "button");
+  root.dataset.routeId = String(route.id);
+  root.append(el("span", "shield", routeLetter(route.label)));
+  const text = el("span", "route-label__text");
+  text.append(
+    el("strong", undefined, `${formatMiles(route.distance_miles)}, ${formatDuration(route.duration_hours)}`),
+    el("span", undefined, route.recommended ? "Recommended" : route.not_recommended ? "No Travel conditions" : `Rank ${route.rank}`),
+  );
+  root.append(text);
+  root.addEventListener("click", (event) => {
+    event.stopPropagation();
+    onClick();
+  });
+  return new maplibregl.Marker({ element: root, anchor: "bottom" }).setLngLat(position);
+}
+
+function endpointMarker(role: string, label: string, position: [number, number]): maplibregl.Marker {
+  const root = el("div", "endpoint", role);
+  root.title = `${role}: ${label}`;
+  root.setAttribute("aria-label", `${role}: ${label}`);
+  return new maplibregl.Marker({ element: root }).setLngLat(position);
+}
+
+function truckMarker(route: PlannedRoute): maplibregl.Marker {
+  const root = el("div", "truck", routeLetter(route.label));
+  root.title = `${route.label}: truck position at the selected hour`;
+  root.hidden = true;
+  return new maplibregl.Marker({ element: root }).setLngLat(route.geometry.coordinates[0]);
+}
