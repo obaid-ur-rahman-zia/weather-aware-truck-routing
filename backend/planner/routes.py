@@ -44,7 +44,9 @@ OVERLAP_GRID_DEG = 0.01
 def build_route_options(client: OrsClient, origin: LngLat, destination: LngLat, count: int = 3) -> list[Route]:
     try:
         routes = _fetch_ors_routes(client, origin, destination, count)
-    except OrsError:
+    except OrsError as exc:
+        if exc.status_code != 400:
+            raise  # auth, rate limit or ORS outage: retrying would only burn rate-limited calls
         # A geocoded point (e.g. a city centroid) can be >350 m from any truck-routable road.
         # Snap both ends onto the road network and retry; if it still fails, the error stands.
         snapped_origin, snapped_destination = client.snap_to_road([origin, destination])

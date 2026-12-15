@@ -1,10 +1,16 @@
+import { PauseIcon, PlayIcon } from "lucide-react";
 import { useEffect } from "react";
+import { Button } from "@/components/ui/button";
+import { Slider } from "@/components/ui/slider";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { formatDateTime } from "../format";
 import { HEAT_METRICS, type HeatMetric, RISK_COLOR, RISK_KEYS, RISK_LABEL } from "../risk";
 import type { PlannedRoute } from "../types";
 
 // Matches the faint green wash the heatmap paints over calm areas.
 const CALM_SWATCH = "rgba(58,157,93,0.3)";
+const PLAY_STEP_MS = 600;
+const TICKS = [0, 12, 24, 36, 48];
 
 const LEGEND_STOPS: Record<HeatMetric, string[]> = {
   risk: RISK_KEYS.map((key) => RISK_LABEL[key]),
@@ -32,93 +38,102 @@ export function ForecastBar(props: Props) {
   const maxHour = hours - 1;
   const start = Date.parse(startIso);
   const current = start + hour * 3_600_000;
+  const ready = status === "ready";
 
-  // Advance one hour every 600 ms while playing; loop back to the start at the end.
+  // Advance one hour per step while playing; loop back to the start at the end.
   useEffect(() => {
     if (!playing) return;
-    const timer = window.setInterval(() => onHourChange(hour >= maxHour ? 0 : hour + 1), 600);
+    const timer = window.setInterval(() => onHourChange(hour >= maxHour ? 0 : hour + 1), PLAY_STEP_MS);
     return () => window.clearInterval(timer);
   }, [playing, hour, maxHour, onHourChange]);
 
-  // Highlight on the track when the selected route's truck is on the road.
+  // Band on the track for when the selected route's truck is on the road.
   const tripWindow = selectedRoute ? windowPercent(selectedRoute, start, maxHour) : null;
 
   return (
     <section className="forecast-bar" aria-label="Weather forecast along the corridor">
-      <div className="forecast-bar__top">
-        <button
-          type="button"
-          className="play-button"
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          size="icon-lg"
+          className="rounded-full"
           onClick={() => onPlayingChange(!playing)}
           aria-label={playing ? "Pause forecast animation" : "Play forecast animation"}
-          disabled={status !== "ready"}
+          disabled={!ready}
         >
-          {playing ? "❚❚" : "▶"}
-        </button>
-        <div className="forecast-bar__time">
+          {playing ? <PauseIcon /> : <PlayIcon />}
+        </Button>
+        <div className="grid min-w-44 leading-tight">
           <strong>{formatDateTime(current)}</strong>
-          <span>{hour === 0 ? "Departure hour" : `Departure +${hour} h`}</span>
+          <span className="text-sm text-muted-foreground">{hour === 0 ? "Departure hour" : `Departure +${hour} h`}</span>
         </div>
-        <div className="segmented segmented--small" role="radiogroup" aria-label="Heatmap shows">
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          spacing={0}
+          value={metric}
+          onValueChange={(value) => value && onMetricChange(value as HeatMetric)}
+          aria-label="Heatmap shows"
+          className="ml-auto bg-background"
+        >
           {HEAT_METRICS.map((option) => (
-            <label key={option.key} className={option.key === metric ? "segmented__option is-active" : "segmented__option"}>
-              <input type="radio" name="metric" checked={option.key === metric} onChange={() => onMetricChange(option.key)} />
+            <ToggleGroupItem key={option.key} value={option.key} className="px-3">
               {option.label}
-            </label>
+            </ToggleGroupItem>
           ))}
-        </div>
+        </ToggleGroup>
       </div>
 
-      <div className="slider">
+      <div className="relative mt-3">
         {tripWindow && (
           <span
-            className="slider__trip"
+            className="pointer-events-none absolute top-1/2 h-3 -translate-y-1/2 rounded-full border border-primary/45 bg-primary/20"
             style={{ left: `${tripWindow.left}%`, width: `${tripWindow.width}%` }}
-            title={`${selectedRoute?.label} on the road`}
           />
         )}
-        <input
-          type="range"
+        <Slider
           min={0}
           max={maxHour}
           step={1}
-          value={hour}
-          onChange={(e) => {
+          value={[hour]}
+          onValueChange={([value]) => {
             onPlayingChange(false);
-            onHourChange(Number(e.target.value));
+            onHourChange(value);
           }}
-          aria-label="Forecast hour"
-          aria-valuetext={formatDateTime(current)}
-          disabled={status !== "ready"}
+          disabled={!ready}
+          thumbProps={{ "aria-label": "Forecast hour", "aria-valuetext": formatDateTime(current) }}
+          className="py-1.5"
         />
-        <div className="slider__ticks" aria-hidden="true">
-          {[0, 12, 24, 36, 48].map((tick) => (
-            <span key={tick}>+{tick} h</span>
-          ))}
-        </div>
+      </div>
+      <div className="mt-1 flex justify-between text-xs text-muted-foreground" aria-hidden="true">
+        {TICKS.map((tick) => (
+          <span key={tick}>+{tick} h</span>
+        ))}
       </div>
 
-      <div className="forecast-bar__bottom">
-        {status === "loading" && <span className="muted">Loading corridor forecast…</span>}
+      <div className="mt-1.5 flex min-h-5 flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+        {status === "loading" && <span className="text-muted-foreground">Loading corridor forecast…</span>}
         {status === "error" && (
-          <span className="error-inline">
+          <span className="text-destructive">
             Corridor forecast unavailable.{" "}
-            <button type="button" className="link-button" onClick={props.onRetry}>
+            <Button variant="link" size="xs" className="h-auto px-0" onClick={props.onRetry}>
               Try again
-            </button>
+            </Button>
           </span>
         )}
-        {status === "ready" && (
-          <div className="legend" aria-label="Heatmap legend">
+        {ready && (
+          <div className="flex flex-wrap gap-x-3 gap-y-1" aria-label="Heatmap legend">
             {LEGEND_STOPS[metric].map((label, i) => (
-              <span key={label} className="legend__item">
-                <i style={{ background: i === 0 ? CALM_SWATCH : RISK_COLOR[RISK_KEYS[i]] }} />
+              <span key={label} className="inline-flex items-center gap-1.5">
+                <i className="size-3 rounded-sm border" style={{ background: i === 0 ? CALM_SWATCH : RISK_COLOR[RISK_KEYS[i]] }} />
                 {label}
               </span>
             ))}
           </div>
         )}
-        {selectedRoute && <span className="muted forecast-bar__hint">Band on the slider: {selectedRoute.label} on the road</span>}
+        {selectedRoute && (
+          <span className="forecast-bar__hint ml-auto text-muted-foreground">Band on the slider: {selectedRoute.label} on the road</span>
+        )}
       </div>
     </section>
   );

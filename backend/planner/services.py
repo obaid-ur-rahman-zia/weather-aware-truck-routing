@@ -13,13 +13,13 @@ from django.conf import settings
 from django.core.cache import cache
 
 from .checkpoints import Checkpoint, build_checkpoints
-from .geo import bbox, meters_to_miles
+from .geo import bbox, haversine_m, meters_to_miles
 from .heatmap import corridor_grid, corridor_km_for, thin_by_distance
 from .ors import OrsClient, Place, Route
 from .recommend import RouteRiskSummary, explain, rank_routes, summarize
 from .risk import RiskAssessment, RiskLevel, assess
 from .routes import build_route_options
-from .weather import HourlyForecast, floor_hour, forecast_horizon, get_hourly_forecasts, round_point
+from .weather import HourlyForecast, WeatherSample, floor_hour, forecast_horizon, get_hourly_forecasts, round_point
 
 GEOCODE_CACHE_SECONDS = 24 * 60 * 60
 ROUTE_CACHE_SECONDS = 60 * 60
@@ -45,6 +45,8 @@ def resolve_place(client: OrsClient, text: str) -> Place:
         lat, lng = float(match.group(1)), float(match.group(2))
         if -90 <= lat <= 90 and -180 <= lng <= 180:
             return Place(label=f"{lat:.4f}, {lng:.4f}", lng=lng, lat=lat)
+        # Looks like coordinates but isn't valid: say so rather than geocoding "95, -87" as an address.
+        raise PlanningError(f"'{text}' isn't a valid 'lat, lng' (latitude -90 to 90, longitude -180 to 180).")
 
     normalized = f"{settings.GEOCODE_COUNTRY}|{text.strip().lower()}"
     cache_key = "geocode:" + hashlib.sha1(normalized.encode()).hexdigest()
@@ -68,11 +70,26 @@ def get_route_options(client: OrsClient, origin: Place, destination: Place, coun
     return routes
 
 
+class PlanningError(Exception):
+    """A trip we can't plan for a reason the user can fix (shown as a 400)."""
+
+    def __init__(self, message: str, status_code: int = 400):
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+
+
+# Two inputs that resolve closer than this are the same place (e.g. "Denver" and "Denver, CO").
+SAME_PLACE_METERS = 1000
+
+
 def _places_and_routes(origin_text: str, destination_text: str) -> tuple[Place, Place, list[Route]]:
     client = get_ors_client()
     # Geocode both ends in parallel: each lookup is a ~1–4 s round trip to ORS.
     with ThreadPoolExecutor(max_workers=2) as pool:
         origin, destination = pool.map(lambda text: resolve_place(client, text), [origin_text, destination_text])
+    if haversine_m(origin.coords, destination.coords) < SAME_PLACE_METERS:
+        raise PlanningError("Origin and destination are the same place. Enter two different locations.")
     return origin, destination, get_route_options(client, origin, destination, ROUTE_COUNT)
 
 
@@ -128,9 +145,10 @@ def plan_trip(trip: dict) -> dict:
     }
 
 
-def _assess_checkpoint(
-    checkpoint: Checkpoint, forecasts: dict, load_lb: int
-) -> tuple[Checkpoint, object, RiskAssessment | None]:
+AssessedCheckpoint = tuple[Checkpoint, WeatherSample | None, RiskAssessment | None]
+
+
+def _assess_checkpoint(checkpoint: Checkpoint, forecasts: dict, load_lb: int) -> AssessedCheckpoint:
     forecast: HourlyForecast | None = forecasts.get(round_point((checkpoint.lng, checkpoint.lat)))
     sample = forecast.at(checkpoint.eta) if forecast else None
     risk = assess(sample.wind_mph, sample.rain_in_hr, sample.snow_in_hr, load_lb) if sample else None
@@ -145,7 +163,7 @@ def _place_payload(place: Place) -> dict:
     return {"label": place.label, "lng": place.lng, "lat": place.lat}
 
 
-def _route_payload(index: int, route: Route, departure: datetime, assessed: list, summary: RouteRiskSummary) -> dict:
+def _route_payload(index: int, route: Route, departure: datetime, assessed: list[AssessedCheckpoint], summary: RouteRiskSummary) -> dict:
     return {
         "id": index,
         "label": _label(index),
@@ -153,7 +171,8 @@ def _route_payload(index: int, route: Route, departure: datetime, assessed: list
         "distance_miles": round(meters_to_miles(route.distance_m), 1),
         "duration_hours": round(route.duration_s / 3600, 2),
         "departure": departure.isoformat(),
-        "arrival": (departure + timedelta(seconds=route.duration_s)).isoformat(),
+        # The last checkpoint is the destination; its ETA is the arrival (same interpolation as all ETAs).
+        "arrival": assessed[-1][0].eta.isoformat(),
         "not_recommended": summary.has_no_travel,
         "summary": {
             "miles_by_level": {level.name.lower(): round(miles, 1) for level, miles in summary.miles_by_level.items()},
@@ -170,7 +189,7 @@ def _route_payload(index: int, route: Route, departure: datetime, assessed: list
     }
 
 
-def _checkpoint_payload(cp: Checkpoint, sample, risk: RiskAssessment | None) -> dict:
+def _checkpoint_payload(cp: Checkpoint, sample: WeatherSample | None, risk: RiskAssessment | None) -> dict:
     return {
         "index": cp.index,
         "lng": round(cp.lng, 5),

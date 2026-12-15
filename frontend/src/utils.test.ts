@@ -65,7 +65,7 @@ describe("geo", () => {
   it("finds the truck's mile at a time between checkpoint ETAs", () => {
     const checkpoints = [checkpoint(0, "2026-12-16T08:00:00Z"), checkpoint(100, "2026-12-16T10:00:00Z")];
     expect(mileAtTime(checkpoints, Date.parse("2026-12-16T09:00:00Z"))).toBe(50);
-    expect(mileAtTime(checkpoints, Date.parse("2026-12-16T07:59:00Z"))).toBeNull();
+    expect(mileAtTime(checkpoints, Date.parse("2026-12-16T07:59:00Z"))).toBe(0); // waiting at the start
     expect(mileAtTime(checkpoints, Date.parse("2026-12-16T10:01:00Z"))).toBeNull();
   });
 });

@@ -23,7 +23,7 @@ class TripView(APIView):
         serializer.is_valid(raise_exception=True)
         try:
             return Response(self.handle_trip(serializer.validated_data))
-        except (OrsError, WeatherError) as exc:
+        except (OrsError, WeatherError, services.PlanningError) as exc:
             return Response({"detail": exc.message}, status=exc.status_code)
 
 

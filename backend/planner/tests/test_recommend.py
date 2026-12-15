@@ -100,3 +100,20 @@ def test_explanation_when_every_route_is_blocked():
 
 def test_explanation_single_route():
     assert explain(route([L]), None) == "Only route available."
+
+
+def test_route_with_unforecast_miles_ranks_below_fully_forecast_route():
+    # Fully known, a little High risk vs. half the trip beyond the forecast window.
+    known = route([L, L, L, H])
+    half_blind = summarize([(25.0, L), (25.0, L), (25.0, None), (25.0, None)], duration_s=5 * 3600)
+
+    assert rank_routes([half_blind, known]) == [1, 0]
+    assert explain(known, half_blind, "Route A") == (
+        "More of the trip is inside the forecast window (0 vs 50 unforecast miles on Route A)."
+    )
+
+
+def test_no_travel_flag_follows_the_checkpoint_not_the_rounded_miles():
+    # A tiny final remainder (a few feet) still makes the route No Travel.
+    summary = summarize([(25.0, L), (0.0003, NT)], duration_s=3600)
+    assert summary.has_no_travel

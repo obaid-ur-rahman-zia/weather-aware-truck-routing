@@ -188,6 +188,19 @@ def test_same_origin_and_destination_rejected(api):
     assert response.status_code == 400
 
 
+def test_different_text_for_the_same_place_rejected(api, stubbed):
+    # Both strings geocode to the same point in the stub ("Origin" → lat 30).
+    response = api.post(PLAN_URL, valid_payload(origin="Origin City", destination="Origin, downtown"), format="json")
+
+    assert response.status_code == 400
+    assert "same place" in response.json()["detail"]
+
+
+def test_interval_accepts_whole_number_floats_only(api, stubbed):
+    assert api.post(PLAN_URL, valid_payload(interval_miles=25.0), format="json").status_code == 200
+    assert api.post(PLAN_URL, valid_payload(interval_miles=30), format="json").status_code == 400
+
+
 @pytest.mark.parametrize(
     "error",
     [OrsError("Could not find a location for 'Nowhere'.", status_code=400), WeatherError("Weather down", 503)],
@@ -210,3 +223,12 @@ def test_lat_lng_input_skips_geocoding():
 
     place = services.resolve_place(NoGeocode(), "41.8781, -87.6298")
     assert (place.lat, place.lng) == (41.8781, -87.6298)
+
+
+def test_out_of_range_coordinates_are_rejected_not_geocoded():
+    class NoGeocode:
+        def geocode(self, *args, **kwargs):
+            raise AssertionError("should not geocode coordinates")
+
+    with pytest.raises(services.PlanningError):
+        services.resolve_place(NoGeocode(), "95, -87")

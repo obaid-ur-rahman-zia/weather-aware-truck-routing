@@ -1,3 +1,5 @@
+import pytest
+
 from planner.geo import perpendicular_offset_point
 from planner.ors import OrsError, Route
 from planner.routes import DETOUR_BATCH_SIZE, MAX_DETOUR_BATCHES, build_route_options, path_overlap
@@ -55,13 +57,13 @@ class FakeClient:
     def directions(self, coordinates, alternatives=0):
         self.calls.append((len(coordinates), alternatives))
         if self.endpoints_off_road and coordinates[0] not in self.on_road:
-            raise OrsError("Could not find routable point within 350 m")
+            raise OrsError("Could not find routable point within 350 m", status_code=400)
         if len(coordinates) == 3:  # origin → waypoint → destination
             if coordinates[1] not in self.on_road:
-                raise OrsError("Could not find routable point within 350 m")
+                raise OrsError("Could not find routable point within 350 m", status_code=400)
             return [line_route(coordinates, duration_s=5000 + abs(coordinates[1][1]))]
         if alternatives and self.alternatives_fail:
-            raise OrsError("alternatives over distance limit")
+            raise OrsError("alternatives over distance limit", status_code=400)
         return self.direct_routes if alternatives else self.direct_routes[:1]
 
 
@@ -202,3 +204,20 @@ def test_path_overlap():
     c = line_route([(0, 1), (1, 1)], 1)
     assert path_overlap(a, b) == 1.0
     assert path_overlap(a, c) == 0.0
+
+
+def test_rate_limit_is_not_retried_with_snapping():
+    class RateLimited:
+        snap_calls = 0
+
+        def directions(self, coordinates, alternatives=0):
+            raise OrsError("Rate limit exceeded", status_code=503)
+
+        def snap_to_road(self, points, radius_m=5000):
+            self.snap_calls += 1
+            return points
+
+    client = RateLimited()
+    with pytest.raises(OrsError):
+        build_route_options(client, (-105.0, 39.7), (-111.9, 40.8))
+    assert client.snap_calls == 0

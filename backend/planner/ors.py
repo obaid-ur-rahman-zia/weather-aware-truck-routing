@@ -140,12 +140,18 @@ def _parse_route_feature(feature: dict) -> Route:
     )
 
 
+# ORS error code for "Route could not be found" (e.g. Honolulu → Denver: no road between them).
+ORS_ROUTE_NOT_FOUND = 2009
+
+
 def _error_message(response: requests.Response) -> str:
     try:
         error = response.json().get("error")
     except ValueError:
         error = None
     if isinstance(error, dict):
+        if error.get("code") == ORS_ROUTE_NOT_FOUND:
+            return "No truck route connects these two places by road."
         return f"Routing service error: {error.get('message', 'unknown error')}"
     if isinstance(error, str):
         return f"Routing service error: {error}"

@@ -54,6 +54,15 @@ def test_forecast_at_picks_nearest_hour():
     assert forecast.at(START - timedelta(hours=1)) is None
 
 
+def test_half_hours_always_round_up():
+    # Python's round() would send 0:30 → 0 but 1:30 → 2 (banker's rounding).
+    forecast = HourlyForecast(start=START, samples=[WeatherSample(float(h), 0, 0) for h in range(4)])
+
+    assert forecast.at(START + timedelta(minutes=30)).wind_mph == 1
+    assert forecast.at(START + timedelta(minutes=90)).wind_mph == 2
+    assert forecast.at(START + timedelta(minutes=150)).wind_mph == 3
+
+
 def test_forecast_horizon_is_16_days_from_today_midnight():
     assert forecast_horizon(datetime(2026, 12, 15, 17, 30, tzinfo=UTC)) == datetime(2026, 12, 30, 23, 0, tzinfo=UTC)
 

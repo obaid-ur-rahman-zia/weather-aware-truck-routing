@@ -25,7 +25,7 @@ applies the risk and load-weight rules, and recommends a route.
 ## Architecture
 
 ```
-React (Vite, TS, MapLibre)                      Django + DRF  (backend/planner)
+React (Vite, TS, MapLibre, shadcn/ui)           Django + DRF  (backend/planner)
 ──────────────────────────                      ─────────────────────────────────────────────
 TripForm ──POST /api/plan/────────────────────▶ views.PlanView ─▶ services.plan_trip
                                                    ├─ ors.py          geocode, HGV directions, snap  ─▶ OpenRouteService
@@ -54,7 +54,9 @@ MapView / ForecastBar ─POST /api/heatmap/──────▶ views.HeatmapVi
 | `App.tsx` | State and request flow (plan, then heatmap). |
 | `components/MapView.tsx` | MapLibre map: risk-painted routes, checkpoints, popups, labels, truck markers, heatmap. |
 | `components/ForecastBar.tsx` | 0–48 h slider, play button, metric switch, legend, trip-window band. |
-| `components/RouteList.tsx`, `RecommendationSign.tsx`, `TripForm.tsx` | Sidebar UI. |
+| `components/RouteList.tsx`, `RecommendationSign.tsx`, `TripForm.tsx`, `Shield.tsx` | Sidebar UI. |
+| `components/ui/` | [shadcn/ui](https://ui.shadcn.com) components (Radix + Tailwind), themed with road-sign colours in `index.css`. |
+| `styles.css` | Layout, the guide sign and the map's DOM markers/popups (things shadcn doesn't cover). |
 | `geo.ts`, `heat.ts`, `risk.ts`, `format.ts` | Small pure helpers (unit-tested). |
 
 ## How the logic works
@@ -68,7 +70,7 @@ MapView / ForecastBar ─POST /api/heatmap/──────▶ views.HeatmapVi
    network in **one** request; ones in the sea or wilderness are dropped. The rest are routed four at a
    time (in parallel), stopping as soon as there are three routes.
 3. A detour sharing more than 85% of its path with an existing route is "the same route". If a region
-   only has two real corridors, the most different leftover detour (≤ 95% shared) is used rather than
+   only has two real corridors, the most different leftover detour (under 95% shared) is used rather than
    showing fewer than three options. Routes are labelled A, B, C fastest first.
 
 Geocoded points that aren't within 350 m of a truck-routable road (e.g. El Paso's city centroid sits in
@@ -106,6 +108,7 @@ load rules), rain and snow.
 ### Recommendation
 Routes are ranked by, in order:
 0. any **No Travel** checkpoint → ranked last and flagged "Not recommended" (fewer No Travel miles ranks higher among those);
+   then fewest miles **without a forecast** (only when the trip runs past the 16-day forecast window);
 1. fewest **Severe** miles; 2. fewest **High** miles;
 3. lowest **average risk** (Low = 0 … No Travel = 4, weighted by covered miles);
 4. shortest **travel time**.
@@ -140,7 +143,10 @@ recommended and the app suggests delaying departure.
 | Truck ETA | ORS heavy-vehicle drive times; rest breaks and hours-of-service limits are not modelled. |
 | Time zones | Times are stored in UTC and shown in the viewer's time zone. |
 | Geocoding | Biased to the US (`GEOCODE_COUNTRY=US`); `lat, lng` can be typed directly. |
-| Forecast beyond 16 days | Flagged as unavailable and excluded from scoring, not guessed. |
+| Forecast beyond 16 days | Flagged as unavailable and not guessed. Those miles are excluded from the risk numbers, but a route with fewer unforecast miles ranks higher: weather we can't see isn't treated as safe. |
+| Risk vs. travel time | Safety first: time only breaks ties once the risk criteria are equal (the brief's ranking order). A faster route never beats one with fewer Severe/High miles. |
+| Nearest forecast hour | Each checkpoint uses the hourly forecast nearest to its ETA (half past rounds up). |
+| Same place twice | Inputs that resolve to points under 1 km apart are rejected as the same place. |
 
 ## API
 
@@ -159,10 +165,14 @@ recommended and the app suggests delaying departure.
 - `/api/plan/` → `routes[]` (geometry, distance, duration, arrival, rank, `recommended`,
   `not_recommended`, risk `summary`, `checkpoints[]` with ETA, weather, risk and reasons) and a
   `recommendation` `{route_id, reason, all_routes_no_travel}`.
-- `/api/heatmap/` → `points[]` plus `wind_mph`, `rain_in_hr`, `snow_in_hr`, `risk_level` arrays indexed `[point][hour]` for 49 hours.
+`departure_time` is optional (defaults to now; up to 14 days ahead) and `interval_miles` defaults to 25.
+
+- `/api/heatmap/` → `start`, `hours` (49), `corridor_km`, `spacing_km`, `points[]`, plus `wind_mph`,
+  `rain_in_hr`, `snow_in_hr`, `risk_level` arrays indexed `[point][hour]`, and the `risk_levels` names.
 - `GET /api/health/` → `{"status": "ok"}`.
 
-Errors come back as `{"detail": "..."}` (upstream problems) or `{"field": ["..."]}` (validation).
+Errors come back as `{"detail": "..."}` (upstream or planning problems) or `{"field": ["..."]}` /
+`{"non_field_errors": ["..."]}` (validation).
 
 ## Third-party services
 
@@ -196,7 +206,7 @@ Requirements: Python 3.12, Node 20+, a free [ORS API key](https://openrouteservi
 # Backend
 cd backend
 python -m venv .venv
-.venv/Scripts/activate        # Windows;  source .venv/bin/activate on macOS/Linux
+source .venv/Scripts/activate # Git Bash on Windows; .venv\Scripts\activate in PowerShell/cmd; source .venv/bin/activate on macOS/Linux
 pip install -r requirements.txt
 cp .env.example .env           # then set ORS_API_KEY and DJANGO_SECRET_KEY
 python manage.py runserver     # http://localhost:8000
@@ -221,7 +231,8 @@ The backend tests never hit the network (ORS and Open-Meteo are faked).
 
 **Backend → Render** (`render.yaml` at the repo root)
 1. Render → New → Blueprint → select this repository.
-2. Fill in `ORS_API_KEY` and `CORS_ALLOWED_ORIGINS` (your Vercel URL, e.g. `https://your-app.vercel.app`).
+2. Fill in `ORS_API_KEY` and `CORS_ALLOWED_ORIGINS` (your Vercel URL, e.g. `https://your-app.vercel.app`,
+   **without** a trailing slash, otherwise browsers' CORS checks fail).
    `DJANGO_SECRET_KEY` is generated; `DEBUG` is off.
 3. It runs `gunicorn` with one process and 8 threads, so all requests share the in-memory cache.
 

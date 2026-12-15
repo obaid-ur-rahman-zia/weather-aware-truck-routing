@@ -1,7 +1,8 @@
 import { formatDuration, formatMiles, routeLetter } from "../format";
 import type { TripPlan } from "../types";
+import { Shield } from "./Shield";
 
-/** The recommendation, styled as a green highway guide sign. */
+/** The recommendation, styled as a green highway guide sign (yellow warning sign if no route is safe). */
 export function RecommendationSign({ plan }: { plan: TripPlan }) {
   const { recommendation } = plan;
   const route = plan.routes[recommendation.route_id];
@@ -17,8 +18,8 @@ export function RecommendationSign({ plan }: { plan: TripPlan }) {
 
   return (
     <section className="sign" aria-live="polite">
-      <div className="sign__heading">
-        <span className="shield shield--sign">{routeLetter(route.label)}</span>
+      <div className="flex items-center gap-2.5">
+        <Shield letter={routeLetter(route.label)} onSign />
         <p className="sign__title">Take {route.label}</p>
       </div>
       <p className="sign__facts">

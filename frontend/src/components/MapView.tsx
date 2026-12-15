@@ -8,6 +8,7 @@ import { RISK_LABEL, riskColor, type HeatMetric } from "../risk";
 import type { HeatmapData, PlannedRoute, RiskKey, TripPlan } from "../types";
 
 const STYLE_URL = "https://tiles.openfreemap.org/styles/positron";
+const SIGN_GREEN = "#0B5D3B";
 const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 
 interface Props {
@@ -23,6 +24,7 @@ interface Props {
 export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, hour, metric }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const popupRef = useRef<maplibregl.Popup | null>(null);
   const [ready, setReady] = useState(false);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
@@ -39,7 +41,7 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     map.on("load", () => {
       addLayers(map);
-      bindInteractions(map, (id) => onSelectRef.current(id));
+      popupRef.current = bindInteractions(map, (id) => onSelectRef.current(id));
       setReady(true);
     });
     mapRef.current = map;
@@ -56,6 +58,7 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
+    popupRef.current?.remove(); // its weather belongs to the previous plan
     source(map, "routes").setData(plan ? routeLines(plan.routes) : EMPTY);
     source(map, "route-risk").setData(plan ? riskSegments(plan.routes) : EMPTY);
     source(map, "checkpoints").setData(plan ? checkpointPoints(plan.routes) : EMPTY);
@@ -63,12 +66,15 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
 
     const markers = [
       ...plan.routes.map((route, i) =>
-        routeLabelMarker(route, pointAtMile(route.geometry.coordinates, routeMiles[i], route.distance_miles * LABEL_POSITION[i % 3]), () =>
-          onSelectRef.current(route.id),
-        ).addTo(map),
+        withAriaLabel(
+          routeLabelMarker(route, pointAtMile(route.geometry.coordinates, routeMiles[i], route.distance_miles * LABEL_POSITION[i % 3]), () =>
+            onSelectRef.current(route.id),
+          ).addTo(map),
+          `Select ${route.label}`,
+        ),
       ),
-      endpointMarker("Start", plan.origin.label, [plan.origin.lng, plan.origin.lat]).addTo(map),
-      endpointMarker("End", plan.destination.label, [plan.destination.lng, plan.destination.lat]).addTo(map),
+      withAriaLabel(endpointMarker("Start", plan.origin.label, [plan.origin.lng, plan.origin.lat]).addTo(map), `Start: ${plan.origin.label}`),
+      withAriaLabel(endpointMarker("End", plan.destination.label, [plan.destination.lng, plan.destination.lat]).addTo(map), `End: ${plan.destination.label}`),
     ];
 
     const bounds = new maplibregl.LngLatBounds();
@@ -87,12 +93,17 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
     map.setPaintProperty("route-casing", "line-color", ["case", isSelected, "#17241D", "#FFFFFF"]);
     map.setPaintProperty("route-risk", "line-width", ["case", isSelected, 6, 3]);
     map.setPaintProperty("route-risk", "line-opacity", ["case", isSelected, 1, 0.55]);
-    map.setPaintProperty("checkpoints", "circle-radius", ["case", isSelected, 5.5, 3.5]);
+    // Dots shrink when zoomed out so a long trip at a 10-mile interval doesn't turn into a solid bead line.
+    map.setPaintProperty("checkpoints", "circle-radius", [
+      "interpolate", ["linear"], ["zoom"],
+      4, ["case", isSelected, 3, 2],
+      8, ["case", isSelected, 5.5, 3.5],
+    ]);
     map.setPaintProperty("checkpoints", "circle-opacity", ["case", isSelected, 1, 0.55]);
     map.setPaintProperty("checkpoints", "circle-stroke-opacity", ["case", isSelected, 1, 0.55]);
     for (const layer of ["route-casing", "route-risk"]) map.setLayoutProperty(layer, "line-sort-key", ["case", isSelected, 1, 0]);
     map.setLayoutProperty("checkpoints", "circle-sort-key", ["case", isSelected, 1, 0]);
-    document.querySelectorAll<HTMLElement>(".route-label").forEach((el) => {
+    containerRef.current?.querySelectorAll<HTMLElement>(".route-label").forEach((el) => {
       el.classList.toggle("is-selected", el.dataset.routeId === String(selectedId));
     });
   }, [selectedId, ready, plan]);
@@ -184,6 +195,15 @@ function addLayers(map: maplibregl.Map) {
     firstLabelLayer,
   );
 
+  // Soft green halo under the recommended route, independent of which route is selected.
+  map.addLayer({
+    id: "route-halo",
+    type: "line",
+    source: "routes",
+    filter: ["==", ["get", "recommended"], true],
+    layout: { "line-join": "round", "line-cap": "round" },
+    paint: { "line-color": SIGN_GREEN, "line-width": 18, "line-opacity": 0.3, "line-blur": 2 },
+  });
   map.addLayer({
     id: "route-casing",
     type: "line",
@@ -205,6 +225,13 @@ function addLayers(map: maplibregl.Map) {
     source: "routes",
     paint: { "line-color": "#000", "line-opacity": 0, "line-width": 18 },
   });
+  // Invisible larger circles: the visible dots are small when zoomed out, this keeps them clickable.
+  map.addLayer({
+    id: "checkpoint-hit",
+    type: "circle",
+    source: "checkpoints",
+    paint: { "circle-radius": 9, "circle-opacity": 0 },
+  });
   map.addLayer({
     id: "checkpoints",
     type: "circle",
@@ -218,10 +245,12 @@ function addLayers(map: maplibregl.Map) {
   });
 }
 
-function bindInteractions(map: maplibregl.Map, select: (id: number) => void) {
-  const popup = new maplibregl.Popup({ closeButton: true, maxWidth: "280px", className: "checkpoint-popup" });
+function bindInteractions(map: maplibregl.Map, select: (id: number) => void): maplibregl.Popup {
+  // closeOnClick is off: the default would close the popup on the same click that moves it to
+  // another checkpoint. Clicks on empty map close it instead (below).
+  const popup = new maplibregl.Popup({ closeButton: true, closeOnClick: false, maxWidth: "280px", className: "checkpoint-popup" });
 
-  map.on("click", "checkpoints", (event) => {
+  map.on("click", "checkpoint-hit", (event) => {
     const feature = event.features?.[0];
     if (!feature) return;
     select(feature.properties.routeId);
@@ -232,14 +261,18 @@ function bindInteractions(map: maplibregl.Map, select: (id: number) => void) {
   });
   map.on("click", "route-hit", (event) => {
     // A checkpoint click also hits the route underneath; let the checkpoint handler win.
-    if (map.queryRenderedFeatures(event.point, { layers: ["checkpoints"] }).length) return;
+    if (map.queryRenderedFeatures(event.point, { layers: ["checkpoint-hit"] }).length) return;
     const feature = event.features?.[0];
     if (feature) select(feature.properties.routeId);
   });
-  for (const layer of ["checkpoints", "route-hit"]) {
+  map.on("click", (event) => {
+    if (!map.queryRenderedFeatures(event.point, { layers: ["checkpoint-hit"] }).length) popup.remove();
+  });
+  for (const layer of ["checkpoint-hit", "route-hit"]) {
     map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
     map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
   }
+  return popup;
 }
 
 // --- GeoJSON builders ------------------------------------------------------------------------
@@ -247,7 +280,11 @@ function bindInteractions(map: maplibregl.Map, select: (id: number) => void) {
 function routeLines(routes: PlannedRoute[]): GeoJSON.FeatureCollection {
   return {
     type: "FeatureCollection",
-    features: routes.map((route) => ({ type: "Feature", geometry: route.geometry, properties: { routeId: route.id } })),
+    features: routes.map((route) => ({
+      type: "Feature",
+      geometry: route.geometry,
+      properties: { routeId: route.id, recommended: route.recommended },
+    })),
   };
 }
 
@@ -331,7 +368,7 @@ function checkpointPopup(feature: MapGeoJSONFeature): HTMLElement {
 }
 
 function routeLabelMarker(route: PlannedRoute, position: [number, number], onClick: () => void): maplibregl.Marker {
-  const root = el("button", "route-label");
+  const root = el("button", route.recommended ? "route-label is-recommended" : "route-label");
   root.setAttribute("type", "button");
   root.dataset.routeId = String(route.id);
   root.append(el("span", "shield", routeLetter(route.label)));
@@ -348,10 +385,15 @@ function routeLabelMarker(route: PlannedRoute, position: [number, number], onCli
   return new maplibregl.Marker({ element: root, anchor: "bottom" }).setLngLat(position);
 }
 
+/** addTo() labels every marker "Map marker"; name what this one does instead. */
+function withAriaLabel(marker: maplibregl.Marker, label: string): maplibregl.Marker {
+  marker.getElement().setAttribute("aria-label", label);
+  return marker;
+}
+
 function endpointMarker(role: string, label: string, position: [number, number]): maplibregl.Marker {
   const root = el("div", "endpoint", role);
   root.title = `${role}: ${label}`;
-  root.setAttribute("aria-label", `${role}: ${label}`);
   return new maplibregl.Marker({ element: root }).setLngLat(position);
 }
 

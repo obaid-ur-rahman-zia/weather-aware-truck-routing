@@ -13,7 +13,12 @@ class TripRequestSerializer(serializers.Serializer):
     destination = serializers.CharField(max_length=200)
     departure_time = serializers.DateTimeField(required=False)
     load_weight_lb = serializers.IntegerField(min_value=0, max_value=200_000)
-    interval_miles = serializers.ChoiceField(choices=CHECKPOINT_INTERVALS_MILES, default=25)
+    interval_miles = serializers.IntegerField(default=25)
+
+    def validate_interval_miles(self, value):
+        if value not in CHECKPOINT_INTERVALS_MILES:
+            raise serializers.ValidationError(f"Choose one of {', '.join(map(str, CHECKPOINT_INTERVALS_MILES))} miles.")
+        return value
 
     def validate_departure_time(self, value):
         now = timezone.now()

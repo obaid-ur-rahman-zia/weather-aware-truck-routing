@@ -18,9 +18,9 @@ export function floorToHourIso(iso: string): string {
   return date.toISOString();
 }
 
-/** "Tue 3:45 PM" in the viewer's time zone. */
+/** "Tue 03:45 PM" / "Tue 15:45" in the viewer's locale and time zone. */
 export function formatTime(iso: string | number): string {
-  return new Date(iso).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+  return new Date(iso).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
 }
 
 /** "Tue, Dec 16, 3:45 PM" */
@@ -29,7 +29,7 @@ export function formatDateTime(iso: string | number): string {
     weekday: "short",
     month: "short",
     day: "numeric",
-    hour: "numeric",
+    hour: "2-digit",
     minute: "2-digit",
   });
 }

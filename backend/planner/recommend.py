@@ -2,6 +2,8 @@
 
 Ranking, best first:
   0. Routes with any No Travel checkpoint go last (and are flagged "not recommended").
+  0b. Fewest miles without a forecast (beyond the forecast window): we can't vouch for weather we
+      can't see, so a fully checked route beats one with an unknown stretch.
   1. Fewest Severe miles
   2. Fewest High miles
   3. Lowest average risk (Low=0 … No Travel=4, weighted by the miles each checkpoint covers)
@@ -9,8 +11,8 @@ Ranking, best first:
 
 Miles are rounded to 0.1 and average risk to 0.01 before comparing, so floating-point noise
 can't decide a tie that is really a tie; the next criterion decides instead.
-Checkpoints without a forecast (beyond the forecast window) are excluded from risk numbers and
-reported separately as `unknown_miles`.
+Checkpoints without a forecast (beyond the forecast window) are excluded from the risk numbers,
+reported separately as `unknown_miles`, and ranked by rule 0b.
 """
 
 from dataclasses import dataclass
@@ -28,7 +30,7 @@ class RouteRiskSummary:
 
     @property
     def has_no_travel(self) -> bool:
-        return self.miles_by_level[RiskLevel.NO_TRAVEL] > 0
+        return self.worst_level == RiskLevel.NO_TRAVEL
 
     def miles(self, level: RiskLevel) -> float:
         return self.miles_by_level[level]
@@ -60,6 +62,7 @@ def ranking_key(summary: RouteRiskSummary) -> tuple:
     return (
         summary.has_no_travel,
         round(summary.miles(RiskLevel.NO_TRAVEL), 1),
+        round(summary.unknown_miles, 1),
         round(summary.miles(RiskLevel.SEVERE), 1),
         round(summary.miles(RiskLevel.HIGH), 1),
         round(summary.average_risk or 0.0, 2),
@@ -80,6 +83,12 @@ def explain(best: RouteRiskSummary, runner_up: RouteRiskSummary | None, runner_u
         return "Only route available."
     if runner_up.has_no_travel:
         return f"Avoids the No Travel conditions on {runner_up_label}."
+    mine, theirs = round(best.unknown_miles, 1), round(runner_up.unknown_miles, 1)
+    if mine != theirs:
+        return (
+            f"More of the trip is inside the forecast window ({mine:g} vs {theirs:g} unforecast miles "
+            f"on {runner_up_label})."
+        )
 
     for level, name in ((RiskLevel.SEVERE, "severe"), (RiskLevel.HIGH, "high")):
         mine, theirs = round(best.miles(level), 1), round(runner_up.miles(level), 1)

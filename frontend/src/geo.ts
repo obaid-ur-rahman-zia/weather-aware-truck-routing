@@ -65,11 +65,12 @@ export function splitByCheckpointRisk(coords: LngLat[], totalMiles: number, chec
 
 /**
  * Where the truck is (in miles from the origin) at `time`, interpolating between checkpoint ETAs.
- * Returns null before departure or after arrival.
+ * Before departure it waits at the origin (mile 0); after arrival it's gone (null).
  */
 export function mileAtTime(checkpoints: Checkpoint[], time: number): number | null {
   const times = checkpoints.map((cp) => Date.parse(cp.eta));
-  if (time < times[0] || time > times[times.length - 1]) return null;
+  if (time > times[times.length - 1]) return null;
+  if (time <= times[0]) return 0;
   for (let i = 1; i < checkpoints.length; i++) {
     if (time <= times[i]) {
       const span = times[i] - times[i - 1];

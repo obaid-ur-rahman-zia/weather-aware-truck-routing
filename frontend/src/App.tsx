@@ -1,4 +1,8 @@
+import { CircleAlertIcon, RouteIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Spinner } from "@/components/ui/spinner";
 import { ApiError, fetchHeatmap, planTrip, warmUpServer } from "./api";
 import { ForecastBar } from "./components/ForecastBar";
 import { MapView } from "./components/MapView";
@@ -27,6 +31,14 @@ export default function App() {
   const [playing, setPlaying] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
+
+  // On narrow screens the results sit below the form; scroll them into view when a plan arrives.
+  useEffect(() => {
+    if (plan && window.matchMedia("(max-width: 800px)").matches) {
+      resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [plan]);
 
   useEffect(warmUpServer, []);
 
@@ -61,6 +73,9 @@ export default function App() {
       void loadHeatmap(request, controller.signal);
     } catch (err) {
       if ((err as Error).name === "AbortError") return;
+      // Starting this request aborted the previous trip's heatmap; the old plan stays on screen, so
+      // offer a retry instead of leaving its slider stuck on "Loading".
+      setHeatStatus((status) => (status === "loading" ? "error" : status));
       setError(err instanceof ApiError ? err.message : "Something went wrong while planning. Please try again.");
     } finally {
       window.clearTimeout(slowTimer);
@@ -78,32 +93,43 @@ export default function App() {
 
   return (
     <div className="app">
-      <aside className="panel">
-        <header className="panel__header">
-          <h1>Weather-aware truck routing</h1>
-          <p>Compare routes by the weather you’ll meet at each point, at the time you’ll get there.</p>
+      <aside className="panel flex flex-col gap-5">
+        <header>
+          <h1 className="text-2xl leading-tight font-extrabold tracking-tight">Weather-aware truck routing</h1>
+          <p className="mt-1.5 max-w-[34ch] text-muted-foreground">
+            Compare routes by the weather you’ll meet at each point, at the time you’ll get there.
+          </p>
         </header>
 
         <TripForm busy={planning} onSubmit={handleSubmit} />
 
         {planning && (
-          <p className="status" role="status">
-            {slow
-              ? "Still working. The server may be waking up after a quiet spell, which can take up to a minute."
-              : "Finding three routes and the forecast at every checkpoint…"}
-          </p>
+          <Alert role="status">
+            <Spinner />
+            <AlertDescription className="text-foreground">
+              {slow
+                ? "Still working. The server may be waking up after a quiet spell, which can take up to a minute."
+                : "Finding three routes and the forecast at every checkpoint…"}
+            </AlertDescription>
+          </Alert>
         )}
         {error && (
-          <p className="status status--error" role="alert">
-            {error}
-          </p>
+          <Alert variant="destructive">
+            <CircleAlertIcon />
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
         )}
 
         {plan && (
-          <div className="results">
+          <div ref={resultsRef} className="flex scroll-mt-4 flex-col gap-3">
+            {/* The geocoder always returns its best guess; showing it lets the driver catch a wrong match. */}
+            <p className="text-sm text-muted-foreground">
+              From <strong className="text-foreground">{plan.origin.label}</strong> to{" "}
+              <strong className="text-foreground">{plan.destination.label}</strong>
+            </p>
             <RecommendationSign plan={plan} />
             <RouteList routes={plan.routes} selectedId={selectedId} onSelect={setSelectedId} />
-            <p className="footnote">
+            <p className="text-sm text-muted-foreground">
               Times are shown in {timeZoneName()}. Each dot on the map is a checkpoint every {plan.request.interval_miles} miles,
               rated with the forecast for the hour the truck reaches it. Click one for details.
             </p>
@@ -111,9 +137,17 @@ export default function App() {
         )}
 
         {!plan && !planning && !error && (
-          <p className="empty">
-            Enter a trip to see three truck routes, the weather risk along each one, and which route to take.
-          </p>
+          <Empty className="border border-dashed bg-background">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <RouteIcon />
+              </EmptyMedia>
+              <EmptyTitle>No trip planned yet</EmptyTitle>
+              <EmptyDescription>
+                Plan a trip to see three truck routes, the weather risk along each one, and which route to take.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         )}
       </aside>
 

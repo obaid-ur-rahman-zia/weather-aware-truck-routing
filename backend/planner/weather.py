@@ -10,6 +10,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+import math
 
 import requests
 from django.conf import settings
@@ -47,7 +48,8 @@ class HourlyForecast:
 
     def at(self, when: datetime) -> WeatherSample | None:
         """The forecast hour nearest to `when`, or None if outside the series."""
-        index = round((when - self.start).total_seconds() / 3600)
+        # floor(x + 0.5), not round(): Python's round() sends half hours to the even hour.
+        index = math.floor((when - self.start).total_seconds() / 3600 + 0.5)
         return self.samples[index] if 0 <= index < len(self.samples) else None
 
 

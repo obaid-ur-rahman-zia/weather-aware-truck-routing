@@ -1,10 +1,13 @@
 import type { HeatmapData, TripPlan, TripRequest } from "./types";
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000").replace(/\/$/, "");
+// Fall back to the local Django server only in development; a production build must be told where
+// the API lives (VITE_API_BASE_URL), otherwise it would silently call the visitor's own machine.
+const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.DEV ? "http://localhost:8000" : "")).replace(/\/$/, "");
 
 export class ApiError extends Error {}
 
 async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  if (!API_BASE) throw new ApiError("This build has no API address configured (VITE_API_BASE_URL).");
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
@@ -42,5 +45,5 @@ export const fetchHeatmap = (trip: TripRequest, signal?: AbortSignal) => post<He
 
 /** Fire-and-forget ping so a sleeping free-tier server starts waking up while the user types. */
 export function warmUpServer(): void {
-  fetch(`${API_BASE}/api/health/`).catch(() => undefined);
+  if (API_BASE) fetch(`${API_BASE}/api/health/`).catch(() => undefined);
 }
