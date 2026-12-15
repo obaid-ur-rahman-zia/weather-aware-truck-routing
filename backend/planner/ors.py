@@ -15,6 +15,7 @@ DEFAULT_BASE_URL = "https://api.heigit.org"
 DIRECTIONS_PATH = "/openrouteservice/v2/directions/driving-hgv/geojson"
 SNAP_PATH = "/openrouteservice/v2/snap/driving-hgv"
 GEOCODE_PATH = "/pelias/v1/search"
+AUTOCOMPLETE_PATH = "/pelias/v1/autocomplete"
 
 
 class OrsError(Exception):
@@ -79,6 +80,17 @@ class OrsClient:
             raise OrsError(f"Could not find a location for '{text}'.", status_code=400)
         lng, lat = features[0]["geometry"]["coordinates"][:2]
         return Place(label=features[0]["properties"].get("label", text), lng=lng, lat=lat)
+
+    def autocomplete(self, text: str, country: str | None = None, size: int = 6) -> list[Place]:
+        """Place suggestions for a partly typed name (for the search box)."""
+        params = {"text": text, "size": size}
+        if country:
+            params["boundary.country"] = country
+        data = self._request("GET", AUTOCOMPLETE_PATH, params=params)
+        return [
+            Place(label=f["properties"].get("label", text), lng=f["geometry"]["coordinates"][0], lat=f["geometry"]["coordinates"][1])
+            for f in data.get("features") or []
+        ]
 
     # --- Snapping -------------------------------------------------------------
     def snap_to_road(self, points: list[LngLat], radius_m: int = 5000) -> list[LngLat | None]:

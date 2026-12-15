@@ -232,3 +232,16 @@ def test_out_of_range_coordinates_are_rejected_not_geocoded():
 
     with pytest.raises(services.PlanningError):
         services.resolve_place(NoGeocode(), "95, -87")
+
+
+def test_place_suggestions(api, monkeypatch):
+    class Suggest:
+        def autocomplete(self, text, country=None, size=6):
+            return [Place(label="Denver, CO, USA", lng=-104.98, lat=39.74)]
+
+    monkeypatch.setattr(services, "get_ors_client", lambda: Suggest())
+
+    assert api.get("/api/places/", {"q": "De"}).json() == {"results": []}  # too short: no upstream call
+    assert api.get("/api/places/", {"q": "Denv"}).json() == {
+        "results": [{"label": "Denver, CO, USA", "lng": -104.98, "lat": 39.74}]
+    }

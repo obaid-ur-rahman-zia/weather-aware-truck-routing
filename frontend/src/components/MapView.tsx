@@ -1,11 +1,11 @@
-import maplibregl, { type ExpressionSpecification, type GeoJSONSource, type MapGeoJSONFeature } from "maplibre-gl";
+import maplibregl, { type ExpressionSpecification, type GeoJSONSource } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDateTime, formatDuration, formatMiles, routeLetter } from "../format";
 import { cumulativeMiles, mileAtTime, pointAtMile, splitByCheckpointRisk } from "../geo";
 import { buildHeatFeatures, radiusExpression, weightKey } from "../heat";
 import { RISK_LABEL, riskColor, type HeatMetric } from "../risk";
-import type { HeatmapData, PlannedRoute, RiskKey, TripPlan } from "../types";
+import type { Checkpoint, HeatmapData, PlannedRoute, RiskKey, TripPlan } from "../types";
 
 const STYLE_URL = "https://tiles.openfreemap.org/styles/positron";
 const SIGN_GREEN = "#0B5D3B";
@@ -19,9 +19,11 @@ interface Props {
   forecastStart: string | null; // ISO time of slider hour 0
   hour: number;
   metric: HeatMetric;
+  /** Fly to a checkpoint and open its popup; `nonce` lets the same checkpoint be focused twice. */
+  focus: { routeId: number; index: number; nonce: number } | null;
 }
 
-export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, hour, metric }: Props) {
+export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, hour, metric, focus }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -152,6 +154,18 @@ export function MapView({ plan, heatmap, selectedId, onSelect, forecastStart, ho
     });
   }, [ready, plan, forecastStart, hour, routeMiles, selectedId]);
 
+  // --- Focus a checkpoint (from the weather list) ---------------------------------------------
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready || !plan || !focus) return;
+    const route = plan.routes.find((r) => r.id === focus.routeId);
+    const checkpoint = route?.checkpoints.find((cp) => cp.index === focus.index);
+    if (!route || !checkpoint) return;
+    const position: [number, number] = [checkpoint.lng, checkpoint.lat];
+    map.flyTo({ center: position, zoom: Math.max(map.getZoom(), 7.5), duration: 900 });
+    popupRef.current?.setLngLat(position).setDOMContent(checkpointPopup(checkpointProperties(route, checkpoint))).addTo(map);
+  }, [focus, ready, plan]);
+
   return <div ref={containerRef} className="map" role="region" aria-label="Map of route options" />;
 }
 
@@ -256,7 +270,7 @@ function bindInteractions(map: maplibregl.Map, select: (id: number) => void): ma
     select(feature.properties.routeId);
     popup
       .setLngLat((feature.geometry as GeoJSON.Point).coordinates as [number, number])
-      .setDOMContent(checkpointPopup(feature))
+      .setDOMContent(checkpointPopup(feature.properties as CheckpointProperties))
       .addTo(map);
   });
   map.on("click", "route-hit", (event) => {
@@ -308,22 +322,28 @@ function checkpointPoints(routes: PlannedRoute[]): GeoJSON.FeatureCollection {
       route.checkpoints.map((cp) => ({
         type: "Feature" as const,
         geometry: { type: "Point" as const, coordinates: [cp.lng, cp.lat] },
-        // Feature properties must be flat values: MapLibre serialises nested ones to strings.
-        properties: {
-          routeId: route.id,
-          routeLabel: route.label,
-          color: riskColor(cp.risk),
-          risk: cp.risk ?? "",
-          mile: cp.mile,
-          eta: cp.eta,
-          available: cp.forecast_available,
-          wind: cp.wind_mph ?? -1,
-          rain: cp.rain_in_hr ?? -1,
-          snow: cp.snow_in_hr ?? -1,
-          reasons: cp.reasons.join("; "),
-        },
+        properties: checkpointProperties(route, cp),
       })),
     ),
+  };
+}
+
+type CheckpointProperties = ReturnType<typeof checkpointProperties>;
+
+// Feature properties must be flat values: MapLibre serialises nested ones to strings.
+function checkpointProperties(route: PlannedRoute, cp: Checkpoint) {
+  return {
+    routeId: route.id,
+    routeLabel: route.label,
+    color: riskColor(cp.risk),
+    risk: cp.risk ?? "",
+    mile: cp.mile,
+    eta: cp.eta,
+    available: cp.forecast_available,
+    wind: cp.wind_mph ?? -1,
+    rain: cp.rain_in_hr ?? -1,
+    snow: cp.snow_in_hr ?? -1,
+    reasons: cp.reasons.join("; "),
   };
 }
 
@@ -336,8 +356,7 @@ function el(tag: string, className?: string, text?: string): HTMLElement {
   return node;
 }
 
-function checkpointPopup(feature: MapGeoJSONFeature): HTMLElement {
-  const p = feature.properties;
+function checkpointPopup(p: CheckpointProperties): HTMLElement {
   const root = el("div", "popup");
   root.append(el("p", "popup__title", `${p.routeLabel}, mile ${Math.round(p.mile)}`));
   root.append(el("p", "popup__eta", `Truck arrives ${formatDateTime(p.eta)}`));

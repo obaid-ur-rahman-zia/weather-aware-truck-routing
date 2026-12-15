@@ -258,3 +258,91 @@
     animation: none !important;
   }
 }
+
+/* --- Panel pieces added with the trip summary / weather list --------------------------------- */
+
+/* Origin → destination rail: hollow dot, line, solid dot (like a sat-nav itinerary). */
+.route-rail {
+  position: relative;
+  width: 12px;
+  min-height: 40px;
+}
+.route-rail::before,
+.route-rail::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.route-rail::before {
+  top: 0.55em;
+  border: 2px solid var(--foreground);
+  background: var(--background);
+  z-index: 1;
+}
+.route-rail::after {
+  bottom: 0.55em;
+  background: var(--sign);
+}
+.route-rail {
+  background: linear-gradient(var(--border), var(--border)) center / 2px calc(100% - 1.6em) no-repeat;
+}
+/* In the form the rail lines up with the two inputs, not their labels. */
+form .route-rail {
+  margin-top: 1.7rem;
+}
+form .route-rail::before,
+form .route-rail::after {
+  margin-block: 0.6rem;
+}
+
+.trip-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+}
+
+.example {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--background);
+  text-align: left;
+  transition: border-color 120ms;
+}
+.example:hover {
+  border-color: var(--muted-foreground);
+}
+.example:focus-visible,
+.stretch:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.stretch {
+  border-radius: 4px;
+}
+.stretch:hover {
+  background: var(--accent);
+}
+
+.risk-tag {
+  align-self: start;
+  margin-top: 2px;
+  min-width: 5.5rem;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: var(--risk-color);
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-align: center;
+}

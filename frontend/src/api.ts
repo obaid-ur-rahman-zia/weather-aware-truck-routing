@@ -1,4 +1,4 @@
-import type { HeatmapData, TripPlan, TripRequest } from "./types";
+import type { HeatmapData, Place, TripPlan, TripRequest } from "./types";
 
 // Fall back to the local Django server only in development; a production build must be told where
 // the API lives (VITE_API_BASE_URL), otherwise it would silently call the visitor's own machine.
@@ -46,4 +46,12 @@ export const fetchHeatmap = (trip: TripRequest, signal?: AbortSignal) => post<He
 /** Fire-and-forget ping so a sleeping free-tier server starts waking up while the user types. */
 export function warmUpServer(): void {
   if (API_BASE) fetch(`${API_BASE}/api/health/`).catch(() => undefined);
+}
+
+/** Place suggestions for the search boxes (the server proxies the geocoder so the key stays private). */
+export async function suggestPlaces(query: string, signal?: AbortSignal): Promise<Place[]> {
+  if (!API_BASE) return [];
+  const response = await fetch(`${API_BASE}/api/places/?q=${encodeURIComponent(query)}`, { signal });
+  if (!response.ok) return []; // suggestions are a convenience; typing a full address still works
+  return ((await response.json()) as { results: Place[] }).results;
 }

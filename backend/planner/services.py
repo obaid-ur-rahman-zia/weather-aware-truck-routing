@@ -79,6 +79,23 @@ class PlanningError(Exception):
         self.status_code = status_code
 
 
+MIN_SUGGEST_CHARS = 3
+
+
+def suggest_places(text: str) -> list[dict]:
+    """Autocomplete suggestions for the search box, cached like geocoding (typing repeats a lot)."""
+    text = text.strip()
+    if len(text) < MIN_SUGGEST_CHARS:
+        return []
+    normalized = f"{settings.GEOCODE_COUNTRY}|{text.lower()}"
+    cache_key = "suggest:" + hashlib.sha1(normalized.encode()).hexdigest()
+    places = cache.get(cache_key)
+    if places is None:
+        places = get_ors_client().autocomplete(text, country=settings.GEOCODE_COUNTRY or None)
+        cache.set(cache_key, places, GEOCODE_CACHE_SECONDS)
+    return [_place_payload(place) for place in places]
+
+
 # Two inputs that resolve closer than this are the same place (e.g. "Denver" and "Denver, CO").
 SAME_PLACE_METERS = 1000
 

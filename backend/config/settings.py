@@ -19,9 +19,10 @@ if not SECRET_KEY:
     raise RuntimeError("DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is false")
 
 ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1")
-# Render sets this to the service's own hostname; allowing it keeps health checks working.
-if os.environ.get("RENDER_EXTERNAL_HOSTNAME"):
-    ALLOWED_HOSTS.append(os.environ["RENDER_EXTERNAL_HOSTNAME"])
+# Render and Vercel set these to the deployment's own hostname; allowing it keeps health checks working.
+for host_var in ("RENDER_EXTERNAL_HOSTNAME", "VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+    if os.environ.get(host_var):
+        ALLOWED_HOSTS.append(os.environ[host_var])
 
 # The API is stateless (no models, no auth), so only the minimum apps are installed.
 INSTALLED_APPS = [

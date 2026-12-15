@@ -12,6 +12,16 @@ class HealthView(APIView):
         return Response({"status": "ok"})
 
 
+class PlacesView(APIView):
+    """GET ?q=partial name → up to 6 place suggestions {label, lng, lat} for the search box."""
+
+    def get(self, request):
+        try:
+            return Response({"results": services.suggest_places(request.query_params.get("q", ""))})
+        except OrsError as exc:
+            return Response({"detail": exc.message}, status=exc.status_code)
+
+
 class TripView(APIView):
     """Base for endpoints that take the trip form: validates it and maps upstream errors."""
 
