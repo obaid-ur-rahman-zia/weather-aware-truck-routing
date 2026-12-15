@@ -6,7 +6,7 @@ applies the risk and load-weight rules, and recommends a route.
 
 - **Live app:** https://weather-aware-truck-routing-xi-ten.vercel.app
 - **API:** https://truck-routing-api-seven.vercel.app/api/health/
-- **Walkthrough:** _add Loom URL_
+- **Walkthrough:** https://www.loom.com/share/1d7e719388e74ff08c66cd56338e013d
 
 > Both run on Vercel's free tier. The API is a serverless function, so the first request after a
 > quiet spell is slower while it starts; the app says so while it waits.
