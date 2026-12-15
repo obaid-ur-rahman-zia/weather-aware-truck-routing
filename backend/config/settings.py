@@ -79,7 +79,8 @@ LOGGING = {
 }
 
 # --- Third-party APIs -------------------------------------------------------
-ORS_API_KEY = os.environ.get("ORS_API_KEY", "")
+# Tolerate a key pasted into a dashboard with stray whitespace, quotes or the "ORS_API_KEY=" prefix.
+ORS_API_KEY = os.environ.get("ORS_API_KEY", "").strip().removeprefix("ORS_API_KEY=").strip().strip("'\"")
 ORS_BASE_URL = os.environ.get("ORS_BASE_URL", "https://api.heigit.org")
 GEOCODE_COUNTRY = os.environ.get("GEOCODE_COUNTRY", "US")
 OPEN_METEO_URL = os.environ.get("OPEN_METEO_URL", "https://api.open-meteo.com/v1/forecast")
