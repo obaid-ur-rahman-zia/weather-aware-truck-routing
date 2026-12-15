@@ -1,4 +1,7 @@
-from planner.ors import _error_message, _parse_route_feature
+import pytest
+
+from planner import ors
+from planner.ors import OrsClient, OrsError, _error_message, _parse_route_feature
 
 # Trimmed-down shape of an ORS /v2/directions/driving-hgv/geojson feature with a via waypoint.
 FEATURE = {
@@ -32,3 +35,54 @@ def test_route_not_found_gets_a_plain_message():
             return {"error": {"code": 2009, "message": "Route could not be found - Unable to find a route between points 1 (-157.8 21.4) and 2 (-104.9 39.7)."}}
 
     assert _error_message(FakeResponse()) == "No truck route connects these two places by road."
+
+
+class StubResponse:
+    def __init__(self, status_code, body):
+        self.status_code = status_code
+        self.ok = status_code < 400
+        self._body = body
+
+    def json(self):
+        return self._body
+
+
+def client_answering(monkeypatch, *responses):
+    """An OrsClient whose HTTP calls return `responses` in order; returns (client, calls list)."""
+    monkeypatch.setattr(ors.time, "sleep", lambda seconds: None)
+    client = OrsClient("test-key")
+    queue, calls = list(responses), []
+
+    def fake_request(method, url, **kwargs):
+        calls.append(url)
+        return queue.pop(0)
+
+    monkeypatch.setattr(client.session, "request", fake_request)
+    return client, calls
+
+
+def test_gateway_blip_is_retried_once(monkeypatch):
+    ok = StubResponse(200, {"features": [{"geometry": {"coordinates": [-104.9, 39.7]}, "properties": {"label": "Denver, CO, USA"}}]})
+    client, calls = client_answering(monkeypatch, StubResponse(502, {"error": "There was a problem proxying the request"}), ok)
+
+    assert client.geocode("Denver").label == "Denver, CO, USA"
+    assert len(calls) == 2
+
+
+def test_gateway_outage_gets_a_plain_message(monkeypatch):
+    down = StubResponse(502, {"error": "There was a problem proxying the request"})
+    client, calls = client_answering(monkeypatch, down, down)
+
+    with pytest.raises(OrsError) as error:
+        client.geocode("Denver")
+    assert error.value.status_code == 503
+    assert "temporarily unavailable" in str(error.value)
+    assert len(calls) == 2
+
+
+def test_client_errors_are_not_retried(monkeypatch):
+    client, calls = client_answering(monkeypatch, StubResponse(403, {"error": "Access to this API has been disallowed"}))
+
+    with pytest.raises(OrsError):
+        client.geocode("Denver")
+    assert len(calls) == 1

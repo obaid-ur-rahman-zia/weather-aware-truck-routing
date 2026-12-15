@@ -4,6 +4,7 @@ Knows nothing about Django; settings are passed in. Returns plain dataclasses so
 code never touches raw ORS JSON.
 """
 
+import time
 from dataclasses import dataclass
 
 import requests
@@ -121,13 +122,21 @@ class OrsClient:
 
     # --- Internals ------------------------------------------------------------
     def _request(self, method: str, path: str, **kwargs) -> dict:
-        try:
-            response = self.session.request(method, self.base_url + path, timeout=self.timeout, **kwargs)
-        except requests.RequestException as exc:
-            raise OrsError(f"Routing service unreachable: {exc}") from exc
+        for attempt in range(GATEWAY_ATTEMPTS):
+            try:
+                response = self.session.request(method, self.base_url + path, timeout=self.timeout, **kwargs)
+            except requests.RequestException as exc:
+                raise OrsError(f"Routing service unreachable: {exc}") from exc
+            if response.ok:
+                return response.json()
+            # ORS's gateway answers 502–504 when its backend is briefly unreachable; one quick
+            # retry rides out most of those blips.
+            if response.status_code not in GATEWAY_ERRORS or attempt == GATEWAY_ATTEMPTS - 1:
+                break
+            time.sleep(GATEWAY_RETRY_DELAY_S)
 
-        if response.ok:
-            return response.json()
+        if response.status_code in GATEWAY_ERRORS:
+            raise OrsError(ORS_DOWN_MESSAGE, status_code=503)
         raise OrsError(_error_message(response), status_code=_map_status(response.status_code))
 
 
@@ -151,6 +160,13 @@ def _parse_route_feature(feature: dict) -> Route:
         steps=steps,
     )
 
+
+GATEWAY_ERRORS = (502, 503, 504)
+GATEWAY_ATTEMPTS = 2
+GATEWAY_RETRY_DELAY_S = 0.8
+ORS_DOWN_MESSAGE = (
+    "The routing service (OpenRouteService) is temporarily unavailable. Please try again in a few minutes."
+)
 
 # ORS error code for "Route could not be found" (e.g. Honolulu → Denver: no road between them).
 ORS_ROUTE_NOT_FOUND = 2009
